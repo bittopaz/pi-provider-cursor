@@ -19,6 +19,10 @@ This package is a Pi extension. It registers the `cursor` provider, lists models
 - Omit thinking text when the transcript is sent again.
 - Keep the session's `JsonlLocalAgentStore` in a temporary directory and delete that directory after the agent is disposed.
 
+## Changelog
+
+Under each version heading in `CHANGELOG.md`, include only the sections that have entries, in this order: `New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`. A New Features bullet starts with a bold title, states the user-visible outcome, and links to the doc when one exists. Every other bullet is one change: the behavior first, the reason second. A Fixed bullet starts with `Fixed`.
+
 ## Checks
 
 `npm test`, `npm run typecheck`, and `npm run build`. The GitHub workflows run those commands.

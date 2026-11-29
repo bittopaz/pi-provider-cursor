@@ -2,18 +2,50 @@
 
 ## [Unreleased]
 
-A turn that makes several model calls counts every call in the footer token totals and catalog cost. The context percentage still uses the latest call.
+### New Features
 
-Setting `PI_CURSOR_TOOL_ARGS_DEBUG` to any value but `0`, `false`, `no`, or `off` appends one JSON line per forwarded tool call to `PI_CURSOR_TOOL_ARGS_DEBUG_FILE`, defaulting to `/tmp/cursor-tool-args-debug.jsonl`. Each line records the arguments as the Cursor agent delivered them and after the `file_path` to `path` translation, the pair needed to tell a model that omitted the file parameter from a delivery that lost it after emission. The lines hold full tool arguments, so the log stays opt-in.
+- **Tool-argument debug log**: set `PI_CURSOR_TOOL_ARGS_DEBUG` to append one JSON line per forwarded tool call, with the arguments as the Cursor agent delivered them and after the `file_path` to `path` translation.
 
-Tools whose input schema declares a `path` property carry a one-sentence reminder in their description that the file location parameter is `path`. Cursor's native tools name it `file_path`, and models trained on that convention sometimes drop the parameter from custom tool calls instead of translating it.
+### Added
+
+- Setting `PI_CURSOR_TOOL_ARGS_DEBUG` to any value but `0`, `false`, `no`, or `off` appends one JSON line per forwarded tool call to `PI_CURSOR_TOOL_ARGS_DEBUG_FILE`, defaulting to `/tmp/cursor-tool-args-debug.jsonl` (the same name under the Windows temp directory). Each line records the arguments as the Cursor agent delivered them and after the `file_path` to `path` translation, so a model that omitted the file parameter can be told apart from a delivery that lost it after emission. The lines hold full tool arguments, so the log stays opt-in.
+
+### Changed
+
+- Tools whose input schema declares a `path` property carry a one-sentence reminder in their description that the file location parameter is `path`. Cursor's native tools name it `file_path`, and models trained on that convention sometimes drop the parameter from custom tool calls instead of translating it.
+
+### Fixed
+
+- Fixed footer token totals and catalog cost counting only the latest model call in a turn, which undercounted a tool loop. Every call in the turn is included. The context percentage still uses the latest call.
+- Fixed tool results whose JSON exceeds Cursor's 12KB spill threshold coming back as an in-memory `/tmp/<uuid>.txt`, which the next shell command cannot open. The result is shortened before it returns to the agent, and the full text is written under the host temp directory `pi-cursor-tool-output` at the path the result names.
 
 ## [0.0.2] - 2026-11-28
 
-Third-party models report an estimated per-turn cost: Kimi, GLM, and DeepSeek models are priced at the API list prices Cursor publishes, instead of falling back to $0.
+### New Features
 
-Changed how releases are cut: `mise run release` dates the Unreleased entry and tags after the local checks, and the tag triggers a workflow that reruns the checks on the tag, installs the tag the way Pi installs the package, and creates the GitHub Release.
+- **Third-party model cost**: Kimi, GLM, and DeepSeek turns show an estimated cost at the API list prices Cursor publishes, instead of $0.
+
+### Added
+
+- Third-party models report an estimated per-turn cost. Kimi, GLM, and DeepSeek models are priced at the API list prices Cursor publishes for third-party models, instead of falling back to $0.
+
+### Changed
+
+- `mise run release` dates the Unreleased entry and tags after the local checks. The tag triggers a workflow that reruns the checks on the tag, installs the tag the way Pi installs the package, and creates the GitHub Release.
 
 ## [0.0.1] - 2026-11-28
 
-First release. The provider lists Cursor models from the account's catalog, keeps one local agent for the session and streams its replies, forwards Pi's active tools to the model, maps thinking levels onto each model's reasoning parameter, sends `fast=false` when the catalog lists it, and reports billed cost per turn. Extensions can run one-off completions through the `pi-provider-cursor/side-request` export.
+### New Features
+
+- **Cursor provider**: lists models from the account catalog, keeps one local agent for the session, and streams its replies. See [Install](README.md#install) and [Agent behavior](README.md#agent-behavior).
+- **Tools, thinking, and fast**: Pi's active tools are forwarded to the model, thinking levels map onto each model's reasoning parameter, and requests send `fast=false` when the catalog lists it. See [Tools](README.md#tools) and [Models, thinking, and fast](README.md#models-thinking-and-fast).
+- **Side requests**: extensions can run one-off completions outside the chat stream. See [Side requests](README.md#side-requests).
+
+### Added
+
+- The provider lists Cursor models from the account's catalog, keeps one local agent for the session, and streams its replies.
+- Pi's active tools are forwarded to the model.
+- Thinking levels map onto each model's reasoning parameter.
+- Requests send `fast=false` when the catalog lists it.
+- Billed cost is reported per turn.
+- Extensions can run one-off completions through the `pi-provider-cursor/side-request` export.

@@ -71,4 +71,4 @@ With [mise](https://mise.jdx.dev), `mise install` provides the pinned Node. A re
 mise run release 0.0.1
 ```
 
-Write the `## [Unreleased]` entry in `CHANGELOG.md` first; the task refuses when it is empty. It bumps `package.json`, dates the entry, runs the checks, commits `Release v…`, tags, opens a fresh `## [Unreleased]` section, and pushes `main` and the tag. The tag push triggers the release workflow, which reruns the checks on the tag, smokes the tag the way pi installs it, and creates the GitHub Release from the CHANGELOG entry.
+Write the `## [Unreleased]` entry in `CHANGELOG.md` first, in Pi's sections (`New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`) with one change per bullet. The task refuses when that entry is empty. It bumps `package.json`, dates the entry, runs the checks, commits `Release v…`, tags, opens a fresh `## [Unreleased]` section, and pushes `main` and the tag. The tag push triggers the release workflow, which reruns the checks on the tag, smokes the tag the way pi installs it, and creates the GitHub Release from the CHANGELOG entry.
