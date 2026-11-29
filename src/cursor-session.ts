@@ -32,6 +32,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { cursorModelSelection } from "./cursor-models.js";
 import { logCursorToolArgs } from "./cursor-tool-args-debug.js";
+import { cursorToolResultText } from "./cursor-tool-result.js";
 import { withMutedSdkOutput } from "./cursor-output.js";
 import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages } from "./cursor-prompt.js";
 
@@ -253,7 +254,9 @@ function resolvePark(message: ToolResultMessage): void {
 function sdkResult(message: ToolResultMessage): SDKCustomToolResult {
 	const blocks: SDKCustomToolContent[] = [];
 	for (const block of message.content) {
-		if (block.type === "text" && block.text.length > 0) blocks.push({ type: "text", text: block.text });
+		if (block.type === "text" && block.text.length > 0) {
+			blocks.push({ type: "text", text: cursorToolResultText(block.text) });
+		}
 		if (block.type === "image" && block.data.length > 0) {
 			blocks.push({ type: "image", data: block.data, mimeType: block.mimeType });
 		}
