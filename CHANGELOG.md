@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `write` calls that arrive with Cursor's `contents` argument and no `content` failing Pi validation before the file is written. The provider renames `contents` to `content`, and keeps `content` when both are present.
+
 ## [0.0.3] - 2026-11-29
 
 ### New Features

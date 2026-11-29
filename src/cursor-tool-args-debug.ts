@@ -12,7 +12,7 @@ export interface CursorToolArgsDebugEntry {
 	name: string;
 	/** Arguments as the Cursor agent delivered them, before translation. */
 	raw: unknown;
-	/** Arguments Pi receives, after the file_path to path translation. */
+	/** Arguments Pi receives, after file_path becomes path and write contents becomes content. */
 	translated: Record<string, unknown>;
 }
 

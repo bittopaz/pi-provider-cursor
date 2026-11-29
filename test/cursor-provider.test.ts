@@ -923,6 +923,62 @@ describe("streamCursor", () => {
 		});
 	});
 
+	it("renames Cursor write contents to Pi content", async () => {
+		setCursorToolSource(() => [{ name: "write", description: "Create or overwrite files" }]);
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { write?: { execute: (args: { path: string; contents: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.write?.execute;
+			if (!execute) throw new Error("expected a write custom tool");
+			void execute({ path: "/tmp/notes.md", contents: "hello" }, { toolCallId: "call-write" }).catch(() => undefined);
+			return {
+				wait: async () => ({ status: "finished" as const, result: "ok" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "write the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-write",
+			name: "write",
+			arguments: { path: "/tmp/notes.md", content: "hello" },
+		});
+	});
+
+	it("keeps Pi write content when Cursor also sends contents", async () => {
+		setCursorToolSource(() => [{ name: "write", description: "Create or overwrite files" }]);
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { write?: { execute: (args: { path: string; content: string; contents: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.write?.execute;
+			if (!execute) throw new Error("expected a write custom tool");
+			void execute({ path: "/tmp/notes.md", content: "kept", contents: "dropped" }, { toolCallId: "call-both" }).catch(() => undefined);
+			return {
+				wait: async () => ({ status: "finished" as const, result: "ok" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "write the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-both",
+			name: "write",
+			arguments: { path: "/tmp/notes.md", content: "kept" },
+		});
+	});
+
 	it("rejects the parked tool and stops the run when Pi aborts", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		const controller = new AbortController();

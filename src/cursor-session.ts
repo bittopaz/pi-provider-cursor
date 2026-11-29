@@ -334,11 +334,16 @@ const PATH_ARGUMENT_TOOLS = new Set(["read", "write", "edit", "grep", "find", "l
 function piArguments(name: string, args: Record<string, SDKJsonValue>): JsonObject {
 	const parsed = JSON.parse(JSON.stringify(args)) as unknown;
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-	const record = parsed as JsonObject;
-	if (!PATH_ARGUMENT_TOOLS.has(name) || typeof record.file_path !== "string") return record;
-	const { file_path: filePath, ...rest } = record;
-	if (typeof rest.path === "string") return rest;
-	return { ...rest, path: filePath };
+	let record = parsed as JsonObject;
+	if (PATH_ARGUMENT_TOOLS.has(name) && typeof record.file_path === "string") {
+		const { file_path: filePath, ...rest } = record;
+		record = typeof rest.path === "string" ? rest : { ...rest, path: filePath };
+	}
+	if (name === "write" && typeof record.contents === "string") {
+		const { contents, ...rest } = record;
+		record = typeof rest.content === "string" ? rest : { ...rest, content: contents };
+	}
+	return record;
 }
 
 function openSink(turn: CursorTurn): Sink {
