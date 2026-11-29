@@ -1251,4 +1251,141 @@ describe("streamCursor", () => {
 		expect(stopped.stopReason).toBe("aborted");
 		expect(JSON.stringify(stopped.content)).not.toContain("should-not-continue");
 	});
+
+	it("fails the turn when Cursor goes silent mid-run", async () => {
+		const cancel = vi.fn(async () => undefined);
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async () => ({
+				wait: () => new Promise(() => undefined),
+				cancel,
+			})),
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 40 }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("40ms");
+		expect(cancel).toHaveBeenCalled();
+	});
+
+	it("fails the turn when the send itself never resolves", async () => {
+		sdk.create.mockResolvedValue({
+			send: vi.fn(() => new Promise(() => undefined)),
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 40 }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("40ms");
+	});
+
+	it("stays alive while Cursor keeps streaming", async () => {
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: { onDelta: (event: { update: { type: string; text?: string } }) => void }) => {
+				const drip = setInterval(() => {
+					options.onDelta({ update: { type: "text-delta", text: "." } });
+				}, 30);
+				return {
+					wait: () => new Promise<{ status: "finished"; result: string }>((resolve) => {
+						setTimeout(() => {
+							clearInterval(drip);
+							resolve({ status: "finished", result: "done" });
+						}, 240);
+					}),
+					cancel: async () => undefined,
+				};
+			}),
+			getUsage: async () => ({ usage: { inputTokens: 1, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 9 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 100 }).result();
+
+		expect(message.stopReason).toBe("stop");
+	});
+
+	it("waits out the idle timeout while a tool call is parked on Pi", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "slow.log" }, { toolCallId: "call-slow" });
+			return {
+				wait: () => toolResult?.then(
+					(result) => ({ status: "finished" as const, result: `saw ${String(result)}` }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the log", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 60 }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		// The tool runs four times longer than the idle timeout. A watchdog that
+		// ignored the parked call would cancel the run during this wait.
+		await new Promise((resolve) => setTimeout(resolve, 240));
+
+		const answered = await streamCursor(model, transcript([
+			{ role: "user", content: "read the log", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-slow", name: "read", arguments: { path: "slow.log" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-slow",
+				toolName: "read",
+				content: [{ type: "text", text: "slow body" }],
+				isError: false,
+				timestamp: 3,
+			},
+		]), { apiKey: "test-key", timeoutMs: 60 }).result();
+
+		expect(answered.stopReason).toBe("stop");
+		expect(answered.content).toEqual([{ type: "text", text: "saw slow body" }]);
+		expect(sdk.create).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+
+	it("cancels a send that resolves after the turn timed out", async () => {
+		const cancel = vi.fn(async () => undefined);
+		sdk.create.mockResolvedValue({
+			send: vi.fn(() => new Promise((resolve) => {
+				setTimeout(() => resolve({ wait: () => new Promise(() => undefined), cancel }), 150);
+			})),
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 40 }).result();
+		expect(message.stopReason).toBe("error");
+
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(cancel).toHaveBeenCalled();
+	});
 });

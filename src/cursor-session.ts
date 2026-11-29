@@ -40,6 +40,13 @@ import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorProm
 
 const ABORTED = "Cursor request was aborted.";
 
+// The Cursor SDK has no request timeout. A dead connection leaves send() or
+// run.wait() pending with the sockets established and no events; one session
+// parked that way for 33 minutes. This watchdog fails the turn after a stretch
+// with no SDK activity. A parked tool call re-arms it, because the run then
+// waits on Pi, not on the network. Pi's timeoutMs overrides the default.
+const DEFAULT_IDLE_TIMEOUT_MS = 600_000;
+
 export type CursorToolSpec = {
 	name: string;
 	description: string;
@@ -154,6 +161,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			await failAborted(turn);
 			return;
 		}
+		armIdleWatchdog(turn);
 
 		const specs = toolSource();
 		const selection = cursorModelSelection(turn.model, turn.options?.reasoning);
@@ -216,7 +224,15 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			&& continues(turn.messages, active.seen);
 		if (!continuation) {
 			await dispose();
+			// dispose() cleared the watchdog; the network waits start here.
+			armIdleWatchdog(turn);
+			const createToken = driveToken;
 			live = await createLive(turn.apiKey, selection, specs.length > 0, key, system);
+			if (createToken !== driveToken) {
+				// The watchdog tore the turn down while the agent was created.
+				await dispose();
+				return;
+			}
 		}
 		const agent = live;
 		if (!agent) return;
@@ -236,11 +252,17 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const current = openSink(turn);
 		watch(signal);
 		modelCalls = [];
+		const sendToken = driveToken;
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
 			onDelta: ({ update }) => applyUpdate(update, turn),
 			...(specs.length > 0 ? { local: { customTools: customTools(specs, signal) } } : {}),
 		}));
+		if (sendToken !== driveToken) {
+			// The watchdog tore the turn down while send() was pending.
+			await sent.cancel().catch(() => undefined);
+			return;
+		}
 		agent.run = sent;
 		agent.seen = remember(turn.messages);
 		if (signal?.aborted) {
@@ -269,6 +291,7 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 			...(spec.inputSchema ? { inputSchema: spec.inputSchema } : {}),
 			execute: (args, context) => {
 				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
+					noteCursorActivity();
 					const id = context.toolCallId ?? randomUUID();
 					const previous = parks.get(id);
 					if (previous && settle(previous)) previous.reject(new Error("Cursor tool call was replaced."));
@@ -534,6 +557,48 @@ function closeSink(current: Sink): void {
 	if (sink === current) sink = undefined;
 }
 
+let idleWatchdog: ReturnType<typeof setTimeout> | undefined;
+let idleWatchdogTurn: CursorTurn | undefined;
+
+function armIdleWatchdog(turn: CursorTurn): void {
+	clearTimeout(idleWatchdog);
+	idleWatchdog = undefined;
+	idleWatchdogTurn = turn;
+	const ms = turn.options?.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+	if (ms <= 0) return;
+	idleWatchdog = setTimeout(() => {
+		idleWatchdog = undefined;
+		void onIdleWatchdog();
+	}, ms);
+}
+
+function noteCursorActivity(): void {
+	if (idleWatchdogTurn !== undefined) armIdleWatchdog(idleWatchdogTurn);
+}
+
+function clearIdleWatchdog(): void {
+	clearTimeout(idleWatchdog);
+	idleWatchdog = undefined;
+	idleWatchdogTurn = undefined;
+}
+
+async function onIdleWatchdog(): Promise<void> {
+	const turn = idleWatchdogTurn;
+	if (turn === undefined) return;
+	if (parks.size > 0) {
+		armIdleWatchdog(turn);
+		return;
+	}
+	clearIdleWatchdog();
+	const ms = turn.options?.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+	const span = ms < 1000 ? `${String(ms)}ms` : `${String(Math.round(ms / 1000))}s`;
+	const message = `Cursor sent nothing for ${span}; the run was cancelled.`;
+	const current = sink;
+	if (current && !current.closed) finishError(current, message);
+	else fail(turn, message);
+	await dispose();
+}
+
 function watch(signal: AbortSignal | undefined): void {
 	unwatch?.();
 	unwatch = undefined;
@@ -550,6 +615,7 @@ function watch(signal: AbortSignal | undefined): void {
 }
 
 function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
+	noteCursorActivity();
 	void turn.options?.onProviderStreamEvent?.(update, turn.model);
 	if (update.type === "model-call-completed") {
 		modelCalls.push(update.usage);
@@ -625,6 +691,7 @@ function startDrive(run: Run, token: number, turn: CursorTurn): void {
 			closeSink(current);
 			unwatch?.();
 			unwatch = undefined;
+			clearIdleWatchdog();
 			current.stream.push({ type: "done", reason: "stop", message: current.partial });
 		} catch (error) {
 			if (token !== driveToken) return;
@@ -670,6 +737,7 @@ function cursorProject(system: string): { fs: FileSystem; settingSources: Array<
 
 async function dispose(): Promise<void> {
 	if (disposing) return disposing;
+	clearIdleWatchdog();
 	clearFlushTimer();
 	expectedToolCount = undefined;
 	splitEdits.clear();
@@ -709,6 +777,7 @@ async function failAborted(turn: CursorTurn): Promise<void> {
 }
 
 function fail(turn: CursorTurn, message: string): void {
+	clearIdleWatchdog();
 	const current = sink;
 	if (current && !current.closed) {
 		finishError(current, message);
@@ -721,6 +790,7 @@ function fail(turn: CursorTurn, message: string): void {
 
 function finishAborted(current: Sink): void {
 	if (current.closed) return;
+	clearIdleWatchdog();
 	current.partial.stopReason = "aborted";
 	current.partial.errorMessage = ABORTED;
 	closeSink(current);
@@ -729,6 +799,7 @@ function finishAborted(current: Sink): void {
 
 function finishError(current: Sink, message: string): void {
 	if (current.closed) return;
+	clearIdleWatchdog();
 	current.partial.stopReason = "error";
 	current.partial.errorMessage = message;
 	closeSink(current);

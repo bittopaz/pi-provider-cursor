@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Fixed a session parking forever when Cursor holds the connection open but sends nothing. A turn with no Cursor activity for `timeoutMs`, ten minutes by default, now fails with `Cursor sent nothing for ...; the run was cancelled.`, and a parked tool call re-arms that watchdog.
+
 - Fixed an `edit` of more than one file failing with `Could not find edits[N]` because every hunk was applied to the top-level path. Pi's edit schema names one file for the whole call, so the schema Cursor sees adds `path` on each hunk and the description says a hunk that omits it uses the top-level path.
 - Fixed an assistant sentence that split around a tool result when Cursor starts the tool calls before the sentence finishes streaming. The toolUse message keeps the whole sentence and every tool call from that step.
 - Fixed `write` calls that arrive with Cursor's `contents` argument and no `content` failing Pi validation before the file is written. The provider renames `contents` to `content`, and keeps `content` when both are present.
