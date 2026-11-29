@@ -35,4 +35,27 @@ describe("cursorToolSpecs", () => {
 		);
 		expect(specs).toEqual([{ name: "noop", description: "No parameters" }]);
 	});
+
+	it("appends the path reminder when the schema declares a path property", () => {
+		const pathSchema = { type: "object", properties: { path: { type: "string" }, edits: { type: "array" } } };
+		const specs = cursorToolSpecs(
+			[{ name: "edit", description: "Edit files", parameters: pathSchema }],
+			["edit"],
+		);
+		expect(specs[0]?.description).toBe(
+			'Edit files Parameter names follow this schema exactly; the file location is "path".',
+		);
+	});
+
+	it("leaves the description unchanged without a path property or without a schema", () => {
+		const specs = cursorToolSpecs(
+			[
+				{ name: "read", description: "Read files", parameters: objectSchema },
+				{ name: "noop", description: "No parameters", parameters: () => true },
+			],
+			["read", "noop"],
+		);
+		expect(specs[0]?.description).toBe("Read files");
+		expect(specs[1]?.description).toBe("No parameters");
+	});
 });

@@ -17,12 +17,25 @@ function plainSchema(parameters: unknown): Record<string, SDKJsonValue> | undefi
 
 type ToolSpecInput = Pick<ToolInfo, "name" | "description"> & { parameters: unknown };
 
+// Cursor's native tools call the file location "file_path", and models
+// trained on that convention sometimes drop the parameter entirely when a
+// custom tool names it "path". The reminder mentions only the correct name.
+const PATH_PARAMETER_NUDGE = ' Parameter names follow this schema exactly; the file location is "path".';
+
+function schemaDeclaresPath(inputSchema: Record<string, SDKJsonValue> | undefined): boolean {
+	const properties = inputSchema?.properties;
+	return typeof properties === "object" && properties !== null && "path" in properties;
+}
+
 export function cursorToolSpecs(tools: readonly ToolSpecInput[], activeNames: readonly string[]): CursorToolSpec[] {
 	const active = new Set(activeNames);
 	return tools.flatMap((tool) => {
 		if (!active.has(tool.name)) return [];
 		const inputSchema = plainSchema(tool.parameters);
-		return [{ name: tool.name, description: tool.description, ...(inputSchema ? { inputSchema } : {}) }];
+		const description = schemaDeclaresPath(inputSchema)
+			? `${tool.description}${PATH_PARAMETER_NUDGE}`
+			: tool.description;
+		return [{ name: tool.name, description, ...(inputSchema ? { inputSchema } : {}) }];
 	});
 }
 

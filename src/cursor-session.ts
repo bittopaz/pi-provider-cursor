@@ -31,6 +31,7 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import { cursorModelSelection } from "./cursor-models.js";
+import { logCursorToolArgs } from "./cursor-tool-args-debug.js";
 import { withMutedSdkOutput } from "./cursor-output.js";
 import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages } from "./cursor-prompt.js";
 
@@ -294,11 +295,13 @@ function scheduleFlush(): void {
 		current.blocks.close();
 		for (const park of fresh) {
 			park.emitted = true;
+			const toolArguments = piArguments(park.name, park.args);
+			void logCursorToolArgs({ toolCallId: park.id, name: park.name, raw: park.args, translated: toolArguments });
 			const call: ToolCall = {
 				type: "toolCall",
 				id: park.id,
 				name: park.name,
-				arguments: piArguments(park.name, park.args),
+				arguments: toolArguments,
 			};
 			current.partial.content.push(call);
 			const index = current.partial.content.length - 1;
