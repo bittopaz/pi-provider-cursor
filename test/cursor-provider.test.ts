@@ -12,6 +12,7 @@ vi.mock("@cursor/sdk", () => ({
 	Agent: { create: sdk.create },
 	Cursor: { models: { list: vi.fn() } },
 	emptyFs: () => ({ kind: "empty-fs" }),
+	tempFs: (files?: Record<string, string>) => ({ kind: "temp-fs", files }),
 	JsonlLocalAgentStore: class {
 		rootDir: string;
 		constructor(rootDir: string) {
@@ -112,6 +113,34 @@ describe("streamCursor", () => {
 			model: { id: "test-model" },
 			local: { fs: { kind: "empty-fs" } },
 		});
+	});
+
+	it("gives Pi's instructions to Cursor as an always-applied project rule", async () => {
+		const send = vi.fn(async (text: string) => ({
+			wait: async () => ({ status: "finished", result: "ok" }),
+			cancel: async () => undefined,
+		}));
+		sdk.create.mockResolvedValue({
+			send,
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "system", content: "Spawn a subagent for the fix.", timestamp: 0 },
+			{ role: "user", content: "fix the prompt", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(sdk.create.mock.calls[0]?.[0]).toMatchObject({
+			local: {
+				settingSources: ["project"],
+				fs: { kind: "temp-fs", files: { "/AGENTS.md": "Spawn a subagent for the fix." } },
+			},
+		});
+		expect(sdk.create.mock.calls[0]?.[0].systemPrompt).toBeUndefined();
+		expect(send.mock.calls[0]?.[0]).toContain("fix the prompt");
+		expect(send.mock.calls[0]?.[0]).not.toContain("Spawn a subagent for the fix.");
 	});
 
 	it("sends tool-call arguments and attaches image bytes", async () => {

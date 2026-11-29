@@ -5,7 +5,9 @@ import { join } from "node:path";
 import {
 	Agent,
 	emptyFs,
+	tempFs,
 	JsonlLocalAgentStore,
+	type FileSystem,
 	type InteractionUpdate,
 	type ModelSelection,
 	type Run,
@@ -461,9 +463,8 @@ async function createLive(
 			tools: mcp ? ["mcp"] : [],
 			local: {
 				cwd: process.cwd(),
-				fs: emptyFs(),
 				store: new JsonlLocalAgentStore(storeDir),
-				settingSources: [],
+				...cursorProject(system),
 			},
 		}));
 		return { agent, storeDir, key, system, seen: [] };
@@ -471,6 +472,13 @@ async function createLive(
 		await rm(storeDir, { recursive: true, force: true }).catch(() => undefined);
 		throw error;
 	}
+}
+
+// Cursor loads /AGENTS.md as an always-applied project rule. This account cannot replace the harness prompt.
+function cursorProject(system: string): { fs: FileSystem; settingSources: Array<"project"> } {
+	const text = system.trim();
+	if (text.length === 0) return { fs: emptyFs(), settingSources: [] };
+	return { fs: tempFs({ "/AGENTS.md": text }), settingSources: ["project"] };
 }
 
 async function dispose(): Promise<void> {

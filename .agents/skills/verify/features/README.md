@@ -8,7 +8,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Keep `VERIFY_RUN_ID` the same for prepare, doctor, drive, and cleanup.
 - Run `verify.sh doctor` and require `auth api_key` plus a `cursor grok-4.6` row at context `256K`.
 - Drive from that run's scratch directory. Never point `PI_CODING_AGENT_DIR` at `~/.pi/agent`.
-- A copied saved model list (`catalog=remembered` from prepare) is required for the thinking feature and the fast feature. The reply, tool, and continue features also run on the fallback list.
+- A copied saved model list (`catalog=remembered` from prepare) is required for the thinking feature and the fast feature. The reply, system-prompt, tool, and continue features also run on the fallback list.
 
 ## Driving conventions
 
@@ -33,6 +33,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Get a reply](./reply.md) covers one print-mode prompt to `cursor/grok-4.6` and the missing-key failure.
+- [Deliver the system prompt](./system-prompt.md) covers a token that Pi passes with `--system-prompt` and that is absent from the user message.
 - [List Cursor models](./models.md) covers the saved catalog and the single-model fallback.
 - [Set a thinking level](./thinking.md) covers `--thinking low` on `cursor/grok-4.6` when the saved catalog publishes thinking.
 - [Keep fast off](./fast.md) covers `fast=false` on `cursor/grok-4.6` when the saved catalog lists that value.
