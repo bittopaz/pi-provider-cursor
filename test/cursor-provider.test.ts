@@ -429,6 +429,59 @@ describe("streamCursor", () => {
 		expect(message.usage.cost.totalFromProvider).not.toBe(true);
 	});
 
+	it("keeps the summed prompt when the calls exceed the context window", async () => {
+		const grok = {
+			...model,
+			id: "grok-4.7",
+			contextWindow: 500_000,
+			cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 },
+		};
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: { onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } } }) => void }) => {
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-1", usage: { inputTokens: 400_000, outputTokens: 10, cacheReadTokens: 350_000, cacheWriteTokens: 0 } } });
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-2", usage: { inputTokens: 400_000, outputTokens: 20, cacheReadTokens: 350_000, cacheWriteTokens: 0 } } });
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return { wait: async () => ({ status: "finished", result: "done" }), cancel: async () => undefined };
+			}),
+			getUsage: async () => {
+				throw new Error("billing unavailable");
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(grok, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		const spend = (2 * 100_000 + 6 * 30 + 0.5 * 700_000) / 1_000_000;
+		expect(message.usage.input + message.usage.cacheRead).toBe(800_000);
+		expect(message.usage.output).toBe(30);
+		expect(message.usage.totalTokens).toBe(400_020);
+		expect(message.usage.cost.total).toBeCloseTo(spend, 10);
+	});
+
+	it("reports a prompt past the window when the last call does not fit", async () => {
+		const grok = { ...model, contextWindow: 500_000 };
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: { onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } } }) => void }) => {
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-1", usage: { inputTokens: 600_000, outputTokens: 10, cacheReadTokens: 100_000, cacheWriteTokens: 0 } } });
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-2", usage: { inputTokens: 600_000, outputTokens: 10, cacheReadTokens: 100_000, cacheWriteTokens: 0 } } });
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return { wait: async () => ({ status: "finished", result: "done" }), cancel: async () => undefined };
+			}),
+			getUsage: async () => {
+				throw new Error("billing unavailable");
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(grok, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.usage.input + message.usage.cacheRead).toBeGreaterThan(500_000);
+	});
+
 	it("removes the turn store and reports the response", async () => {
 		let status: number | undefined;
 		sdk.create.mockResolvedValue({
