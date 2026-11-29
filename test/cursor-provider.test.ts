@@ -802,6 +802,7 @@ describe("streamCursor", () => {
 			{ role: "user", content: "read the notes", timestamp: 1 },
 		]), { apiKey: "test-key" }).result();
 		expect(called.stopReason).toBe("toolUse");
+		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		const steered = await streamCursor(model, transcript([
 			{ role: "user", content: "read the notes", timestamp: 1 },
@@ -829,9 +830,67 @@ describe("streamCursor", () => {
 		expect(steered.stopReason).toBe("stop");
 		expect(steered.errorMessage).toBeUndefined();
 		expect(steered.content).toEqual([{ type: "text", text: "steered" }]);
+		expect(sdk.create).toHaveBeenCalledTimes(1);
 		expect(send).toHaveBeenCalledTimes(2);
-		expect(String(send.mock.calls[1]?.[0])).toContain("stop and answer briefly");
-		expect(String(send.mock.calls[1]?.[0])).toContain("notes body");
+		expect(send.mock.calls[1]?.[0]).toBe("stop and answer briefly");
+	});
+
+	it("steers a user message into the parked run", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const steer = vi.fn(async () => "complete_delivered" as const);
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "README.org" }, { toolCallId: "call-steer" });
+			return {
+				wait: () => toolResult?.then(
+					() => ({ status: "finished" as const, result: "kept the run" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+				steer,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const steered = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-steer", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-steer",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{ role: "user", content: "stop and answer briefly", timestamp: 4 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(steered.stopReason).toBe("stop");
+		expect(steered.errorMessage).toBeUndefined();
+		expect(steered.content).toEqual([{ type: "text", text: "kept the run" }]);
+		expect(sdk.create).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(steer).toHaveBeenCalledWith("stop and answer briefly");
 	});
 
 	it("continues from a tool result when that tool call is requested again", async () => {
@@ -977,6 +1036,131 @@ describe("streamCursor", () => {
 			name: "write",
 			arguments: { path: "/tmp/notes.md", content: "kept" },
 		});
+	});
+
+	it("lifts a per-hunk edit path to the top level", async () => {
+		setCursorToolSource(() => [{ name: "edit", description: "Edit files" }]);
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { edit?: { execute: (args: { edits: { path: string; oldText: string; newText: string }[] }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.edit?.execute;
+			if (!execute) throw new Error("expected an edit custom tool");
+			void execute({
+				edits: [{ path: "/tmp/session.ts", oldText: "before", newText: "after" }],
+			}, { toolCallId: "call-edit" }).catch(() => undefined);
+			return {
+				wait: async () => ({ status: "finished" as const, result: "ok" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "edit the session", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-edit",
+			name: "edit",
+			arguments: {
+				path: "/tmp/session.ts",
+				edits: [{ oldText: "before", newText: "after" }],
+			},
+		});
+	});
+
+	it("delivers one edit per file when hunks name different paths", async () => {
+		setCursorToolSource(() => [{ name: "edit", description: "Edit files" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { edit?: { execute: (args: { edits: { path: string; oldText: string; newText: string }[] }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.edit?.execute;
+			if (!execute) throw new Error("expected an edit custom tool");
+			toolResult = execute({
+				edits: [
+					{ path: "/tmp/session.ts", oldText: "one", newText: "two" },
+					{ path: "/tmp/session.ts", oldText: "three", newText: "four" },
+					{ path: "/tmp/provider.test.ts", oldText: "five", newText: "six" },
+				],
+			}, { toolCallId: "call-edit" });
+			return {
+				wait: () => toolResult?.then(
+					(result) => ({ status: "finished" as const, result: `saw ${String(result)}` }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "edit both files", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		const calls = called.content.filter((block) => block.type === "toolCall");
+		expect(calls).toEqual([
+			{
+				type: "toolCall",
+				id: "call-edit",
+				name: "edit",
+				arguments: {
+					path: "/tmp/session.ts",
+					edits: [
+						{ oldText: "one", newText: "two" },
+						{ oldText: "three", newText: "four" },
+					],
+				},
+			},
+			{
+				type: "toolCall",
+				id: "call-edit:1",
+				name: "edit",
+				arguments: {
+					path: "/tmp/provider.test.ts",
+					edits: [{ oldText: "five", newText: "six" }],
+				},
+			},
+		]);
+
+		const answered = await streamCursor(model, transcript([
+			{ role: "user", content: "edit both files", timestamp: 1 },
+			{
+				role: "assistant",
+				content: calls,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-edit",
+				toolName: "edit",
+				content: [{ type: "text", text: "edited session.ts" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-edit:1",
+				toolName: "edit",
+				content: [{ type: "text", text: "edited provider.test.ts" }],
+				isError: false,
+				timestamp: 4,
+			},
+		]), { apiKey: "test-key" }).result();
+
+		expect(answered.stopReason).toBe("stop");
+		expect(answered.content).toEqual([{
+			type: "text",
+			text: "saw edited session.ts\nedited provider.test.ts",
+		}]);
 	});
 
 	it("rejects the parked tool and stops the run when Pi aborts", async () => {

@@ -5,6 +5,8 @@
 ### Fixed
 
 - Fixed `write` calls that arrive with Cursor's `contents` argument and no `content` failing Pi validation before the file is written. The provider renames `contents` to `content`, and keeps `content` when both are present.
+- Fixed a user message that arrives while a tool call is parked disposing the agent and resending the transcript. The message is steered into the active run. When that run does not take it, the same agent is sent only the new text.
+- Fixed `edit` calls that put `path` on each hunk and omit the top-level `path` failing validation before any edit runs. Each file is delivered as its own edit with that path at the top level.
 
 ## [0.0.3] - 2026-11-29
 

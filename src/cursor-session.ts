@@ -102,6 +102,14 @@ type ModelCallTokens = {
 	reasoningTokens?: number;
 };
 const parks = new Map<string, Park>();
+
+type SplitEdit = {
+	park: Park;
+	ids: string[];
+	results: Map<string, ToolResultMessage>;
+};
+
+const splitEdits = new Map<string, SplitEdit>();
 const held = { text: "", thinking: "" };
 
 export function setCursorToolSource(source: () => CursorToolSpec[]): void {
@@ -111,6 +119,31 @@ export function setCursorToolSource(source: () => CursorToolSpec[]): void {
 export async function resetCursorSession(): Promise<void> {
 	rejectParks("Cursor agent was replaced.");
 	await dispose();
+}
+
+type SteerPlan = { kind: "keep" } | { kind: "switch"; run: Run } | { kind: "followup" };
+
+const followUpSteer: SteerPlan = { kind: "followup" };
+
+async function planSteer(run: Run | undefined, text: string): Promise<SteerPlan> {
+	if (!run?.steer) return followUpSteer;
+	try {
+		const outcome = await run.steer(text);
+		if (outcome === "complete_delivered") return { kind: "keep" };
+		if (typeof outcome === "object" && outcome.outcome === "queued") {
+			return outcome.run ? { kind: "switch", run: outcome.run } : { kind: "keep" };
+		}
+		return followUpSteer;
+	} catch {
+		return followUpSteer;
+	}
+}
+
+async function resumeParked(turn: CursorTurn): Promise<void> {
+	openSink(turn);
+	watch(turn.options?.signal);
+	await turn.options?.onResponse?.({ status: 200, headers: {} }, turn.model);
+	if (live) live.seen = remember(turn.messages);
 }
 
 export async function runCursorTurn(turn: CursorTurn): Promise<void> {
@@ -130,20 +163,40 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		if (parks.size > 0 && matched.length > 0 && !signal?.aborted) {
 			const lastResult = matched[matched.length - 1];
 			const cutoff = lastResult ? turn.messages.lastIndexOf(lastResult) : -1;
-			const steer = cursorPendingUserText(cutoff >= 0 ? turn.messages.slice(cutoff + 1) : []).trim();
-			for (const message of matched) resolvePark(message);
-			// send() throws while this run is waiting on the tool. A user message
-			// after the result has to start a new run, or marking the transcript
-			// seen here drops it.
-			if (steer) {
-				await dispose();
-			} else {
-				openSink(turn);
-				watch(signal);
-				await turn.options?.onResponse?.({ status: 200, headers: {} }, turn.model);
-				if (live) live.seen = remember(turn.messages);
+			const after = cutoff >= 0 ? turn.messages.slice(cutoff + 1) : [];
+			const steer = cursorPendingUserText(after).trim();
+			if (!steer) {
+				for (const message of matched) resolvePark(message);
+				await resumeParked(turn);
 				return;
 			}
+			const run = live?.run;
+			const images = cursorPromptImages(after.filter((message) => message.role === "user"));
+			const steered = images.length === 0 ? await planSteer(run, steer) : followUpSteer;
+			if (steered.kind === "keep") {
+				for (const message of matched) resolvePark(message);
+				await resumeParked(turn);
+				return;
+			}
+			if (steered.kind === "switch") {
+				driveToken += 1;
+				held.text = "";
+				held.thinking = "";
+				for (const message of matched) resolvePark(message);
+				if (live) live.run = steered.run;
+				await resumeParked(turn);
+				startDrive(steered.run, driveToken, turn);
+				return;
+			}
+			// send() throws while this run is active. Cancel it and keep the agent,
+			// so the follow-up is only the new user text.
+			driveToken += 1;
+			held.text = "";
+			held.thinking = "";
+			for (const message of matched) resolvePark(message);
+			await run?.cancel().catch(() => undefined);
+			const parked = live;
+			if (parked && parked.run === run) parked.run = undefined;
 		}
 
 		if (parks.size > 0) {
@@ -251,16 +304,44 @@ function matchingResults(messages: readonly Message[]): ToolResultMessage[] {
 	const results: ToolResultMessage[] = [];
 	for (const message of messages) {
 		if (message.role !== "toolResult") continue;
-		if (!parks.has(message.toolCallId)) continue;
+		if (!parks.has(message.toolCallId) && !splitEdits.has(message.toolCallId)) continue;
 		results.push(message);
 	}
 	return results;
 }
 
 function resolvePark(message: ToolResultMessage): void {
+	const split = splitEdits.get(message.toolCallId);
+	if (split) {
+		if (split.park.settled) {
+			for (const id of split.ids) splitEdits.delete(id);
+			return;
+		}
+		split.results.set(message.toolCallId, message);
+		if (split.results.size < split.ids.length) return;
+		for (const id of split.ids) splitEdits.delete(id);
+		if (!settle(split.park)) return;
+		split.park.resolve(combinedEditResult(split.ids, split.results));
+		return;
+	}
 	const park = parks.get(message.toolCallId);
 	if (!park || !settle(park)) return;
 	park.resolve(sdkResult(message));
+}
+
+function combinedEditResult(ids: readonly string[], results: ReadonlyMap<string, ToolResultMessage>): SDKCustomToolResult {
+	const texts: string[] = [];
+	let failed = false;
+	for (const id of ids) {
+		const message = results.get(id);
+		if (!message) continue;
+		if (message.isError) failed = true;
+		const text = message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
+		if (text.length > 0) texts.push(text);
+	}
+	const body = cursorToolResultText(texts.join("\n"));
+	if (failed) return { content: [{ type: "text", text: body.length > 0 ? body : "Tool failed." }], isError: true };
+	return body;
 }
 
 function sdkResult(message: ToolResultMessage): SDKCustomToolResult {
@@ -283,6 +364,7 @@ function sdkResult(message: ToolResultMessage): SDKCustomToolResult {
 }
 
 function rejectParks(message: string): void {
+	splitEdits.clear();
 	for (const park of [...parks.values()]) {
 		if (!settle(park)) continue;
 		park.reject(new Error(message));
@@ -310,18 +392,26 @@ function scheduleFlush(): void {
 		current.blocks.close();
 		for (const park of fresh) {
 			park.emitted = true;
-			const toolArguments = piArguments(park.name, park.args);
-			void logCursorToolArgs({ toolCallId: park.id, name: park.name, raw: park.args, translated: toolArguments });
-			const call: ToolCall = {
-				type: "toolCall",
-				id: park.id,
-				name: park.name,
-				arguments: toolArguments,
-			};
-			current.partial.content.push(call);
-			const index = current.partial.content.length - 1;
-			current.stream.push({ type: "toolcall_start", contentIndex: index, partial: current.partial });
-			current.stream.push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: current.partial });
+			const calls = piToolCalls(park.name, park.args);
+			const ids = calls.map((_, index) => index === 0 ? park.id : `${park.id}:${String(index)}`);
+			if (calls.length > 1) {
+				const split: SplitEdit = { park, ids, results: new Map() };
+				for (const id of ids) splitEdits.set(id, split);
+			}
+			calls.forEach((toolArguments, index) => {
+				const id = ids[index] ?? park.id;
+				void logCursorToolArgs({ toolCallId: id, name: park.name, raw: park.args, translated: toolArguments });
+				const call: ToolCall = {
+					type: "toolCall",
+					id,
+					name: park.name,
+					arguments: toolArguments,
+				};
+				current.partial.content.push(call);
+				const at = current.partial.content.length - 1;
+				current.stream.push({ type: "toolcall_start", contentIndex: at, partial: current.partial });
+				current.stream.push({ type: "toolcall_end", contentIndex: at, toolCall: call, partial: current.partial });
+			});
 		}
 		current.partial.stopReason = "toolUse";
 		closeSink(current);
@@ -344,6 +434,46 @@ function piArguments(name: string, args: Record<string, SDKJsonValue>): JsonObje
 		record = typeof rest.content === "string" ? rest : { ...rest, content: contents };
 	}
 	return record;
+}
+
+function piToolCalls(name: string, args: Record<string, SDKJsonValue>): JsonObject[] {
+	const record = piArguments(name, args);
+	if (name !== "edit" || !Array.isArray(record.edits)) return [record];
+	const top = typeof record.path === "string" ? record.path : undefined;
+	const groups = new Map<string, JsonObject[]>();
+	let sawNested = false;
+	for (const edit of record.edits) {
+		if (!isJsonObject(edit)) return [record];
+		const nested = nestedEditPath(edit);
+		if (nested) sawNested = true;
+		const file = nested ?? top;
+		if (!file) return [record];
+		const hunks = groups.get(file);
+		const hunk = withoutEditPath(edit);
+		if (hunks) hunks.push(hunk);
+		else groups.set(file, [hunk]);
+	}
+	if (!sawNested) return [record];
+	return [...groups.entries()].map(([path, edits]) => ({ path, edits }));
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nestedEditPath(edit: JsonObject): string | undefined {
+	if (typeof edit.path === "string") return edit.path;
+	if (typeof edit.file_path === "string") return edit.file_path;
+	return undefined;
+}
+
+function withoutEditPath(edit: JsonObject): JsonObject {
+	const hunk: JsonObject = {};
+	for (const [key, value] of Object.entries(edit)) {
+		if (key === "path" || key === "file_path") continue;
+		hunk[key] = value;
+	}
+	return hunk;
 }
 
 function openSink(turn: CursorTurn): Sink {
@@ -498,6 +628,7 @@ function cursorProject(system: string): { fs: FileSystem; settingSources: Array<
 
 async function dispose(): Promise<void> {
 	if (disposing) return disposing;
+	splitEdits.clear();
 	const current = live;
 	live = undefined;
 	held.text = "";
