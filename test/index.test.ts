@@ -37,14 +37,66 @@ describe("cursorToolSpecs", () => {
 	});
 
 	it("appends the path reminder when the schema declares a path property", () => {
-		const pathSchema = { type: "object", properties: { path: { type: "string" }, edits: { type: "array" } } };
+		const pathSchema = { type: "object", properties: { path: { type: "string" } } };
 		const specs = cursorToolSpecs(
-			[{ name: "edit", description: "Edit files", parameters: pathSchema }],
+			[{ name: "read", description: "Read files", parameters: pathSchema }],
+			["read"],
+		);
+		expect(specs[0]?.description).toBe(
+			'Read files Parameter names follow this schema exactly; the file location is "path".',
+		);
+	});
+
+	it("gives each edit hunk a path so one call can name more than one file", () => {
+		const editSchema = {
+			type: "object",
+			required: ["path", "edits"],
+			properties: {
+				path: { type: "string", description: "Path to the file to edit (relative or absolute)" },
+				edits: {
+					type: "array",
+					items: {
+						type: "object",
+						required: ["oldText", "newText"],
+						properties: {
+							oldText: { type: "string" },
+							newText: { type: "string" },
+						},
+					},
+				},
+			},
+		};
+		const specs = cursorToolSpecs(
+			[{
+				name: "edit",
+				description: "Edit a single file using exact text replacement. Every edits[].oldText must match.",
+				parameters: editSchema,
+			}],
 			["edit"],
 		);
 		expect(specs[0]?.description).toBe(
-			'Edit files Parameter names follow this schema exactly; the file location is "path".',
+			'Edit one or more files using exact text replacement. Every edits[].oldText must match. Set path on each edits item to the file that hunk changes. A hunk that omits path uses the top-level path. One call can change more than one file. Parameter names follow this schema exactly; the file location is "path".',
 		);
+		expect(specs[0]?.inputSchema).toEqual({
+			...editSchema,
+			properties: {
+				...editSchema.properties,
+				edits: {
+					...editSchema.properties.edits,
+					items: {
+						...editSchema.properties.edits.items,
+						properties: {
+							oldText: { type: "string" },
+							newText: { type: "string" },
+							path: {
+								type: "string",
+								description: "File this hunk changes. When omitted, the hunk uses the top-level path.",
+							},
+						},
+					},
+				},
+			},
+		});
 	});
 
 	it("leaves the description unchanged without a path property or without a schema", () => {

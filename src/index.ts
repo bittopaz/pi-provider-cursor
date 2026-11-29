@@ -21,20 +21,76 @@ type ToolSpecInput = Pick<ToolInfo, "name" | "description"> & { parameters: unkn
 // trained on that convention sometimes drop the parameter entirely when a
 // custom tool names it "path". The reminder mentions only the correct name.
 const PATH_PARAMETER_NUDGE = ' Parameter names follow this schema exactly; the file location is "path".';
+const EDIT_HUNK_PATH_NOTE = " Set path on each edits item to the file that hunk changes. A hunk that omits path uses the top-level path. One call can change more than one file.";
+
+function isJsonObject(value: SDKJsonValue | undefined): value is Record<string, SDKJsonValue> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function schemaDeclaresPath(inputSchema: Record<string, SDKJsonValue> | undefined): boolean {
 	const properties = inputSchema?.properties;
-	return typeof properties === "object" && properties !== null && "path" in properties;
+	return isJsonObject(properties) && "path" in properties;
+}
+
+// Pi's edit schema names one file for the whole call. A multi-file call then
+// has nowhere to put the other paths, and Pi applies every hunk to that file.
+function withEditHunkPath(schema: Record<string, SDKJsonValue>): Record<string, SDKJsonValue> {
+	const properties = schema.properties;
+	if (!isJsonObject(properties)) return schema;
+	const edits = properties.edits;
+	if (!isJsonObject(edits) || edits.type !== "array") return schema;
+	const currentItems = edits.items;
+	if (currentItems !== undefined && !isJsonObject(currentItems)) return schema;
+	const items = currentItems ?? { type: "object", required: ["oldText", "newText"], properties: {} };
+	if (items.type !== undefined && items.type !== "object") return schema;
+	const itemProperties = isJsonObject(items.properties) ? items.properties : {};
+	if ("path" in itemProperties) return schema;
+	return {
+		...schema,
+		properties: {
+			...properties,
+			edits: {
+				...edits,
+				items: {
+					...items,
+					type: "object",
+					properties: {
+						...itemProperties,
+						path: {
+							type: "string",
+							description: "File this hunk changes. When omitted, the hunk uses the top-level path.",
+						},
+					},
+				},
+			},
+		},
+	};
+}
+
+function advertisesEditHunkPath(schema: Record<string, SDKJsonValue> | undefined): boolean {
+	if (!schema || !isJsonObject(schema.properties)) return false;
+	const edits = schema.properties.edits;
+	if (!isJsonObject(edits) || !isJsonObject(edits.items)) return false;
+	const itemProperties = edits.items.properties;
+	return isJsonObject(itemProperties) && "path" in itemProperties;
+}
+
+function editDescription(description: string): string {
+	const base = description.replace("Edit a single file", "Edit one or more files");
+	return `${base}${EDIT_HUNK_PATH_NOTE}${PATH_PARAMETER_NUDGE}`;
 }
 
 export function cursorToolSpecs(tools: readonly ToolSpecInput[], activeNames: readonly string[]): CursorToolSpec[] {
 	const active = new Set(activeNames);
 	return tools.flatMap((tool) => {
 		if (!active.has(tool.name)) return [];
-		const inputSchema = plainSchema(tool.parameters);
-		const description = schemaDeclaresPath(inputSchema)
-			? `${tool.description}${PATH_PARAMETER_NUDGE}`
-			: tool.description;
+		const parsed = plainSchema(tool.parameters);
+		const inputSchema = tool.name === "edit" && parsed ? withEditHunkPath(parsed) : parsed;
+		const description = advertisesEditHunkPath(inputSchema)
+			? editDescription(tool.description)
+			: schemaDeclaresPath(inputSchema)
+				? `${tool.description}${PATH_PARAMETER_NUDGE}`
+				: tool.description;
 		return [{ name: tool.name, description, ...(inputSchema ? { inputSchema } : {}) }];
 	});
 }
