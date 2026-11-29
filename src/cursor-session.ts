@@ -88,7 +88,8 @@ let toolSource: () => CursorToolSpec[] = () => [];
 let live: Live | undefined;
 let sink: Sink | undefined;
 let driveToken = 0;
-let flushQueued = false;
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let expectedToolCount: number | undefined;
 let unwatch: (() => void) | undefined;
 let disposing: Promise<void> | undefined;
 let modelCalls: ModelCallTokens[] = [];
@@ -379,44 +380,73 @@ function settle(park: Park): boolean {
 	return true;
 }
 
+// execute() runs before the sentence's text deltas. On one grok-4.7 step the
+// widest text gap was 28ms, and tool-requests-listed followed the last text
+// by 11ms. The list flushes once every announced call is parked. This quiet
+// gap flushes a step that never sends the list.
+const FLUSH_QUIET_MS = 100;
+
+function freshParks(): Park[] {
+	return [...parks.values()].filter((park) => !park.emitted);
+}
+
+function clearFlushTimer(): void {
+	if (flushTimer === undefined) return;
+	clearTimeout(flushTimer);
+	flushTimer = undefined;
+}
+
 function scheduleFlush(): void {
-	if (flushQueued) return;
-	flushQueued = true;
-	queueMicrotask(() => {
-		flushQueued = false;
-		const current = sink;
-		if (!current || current.closed) return;
-		// The Pi stream closes on toolUse while wait() stays open. The next provider call resolves these parks.
-		const fresh = [...parks.values()].filter((park) => !park.emitted);
-		if (fresh.length === 0) return;
-		current.blocks.close();
-		for (const park of fresh) {
-			park.emitted = true;
-			const calls = piToolCalls(park.name, park.args);
-			const ids = calls.map((_, index) => index === 0 ? park.id : `${park.id}:${String(index)}`);
-			if (calls.length > 1) {
-				const split: SplitEdit = { park, ids, results: new Map() };
-				for (const id of ids) splitEdits.set(id, split);
-			}
-			calls.forEach((toolArguments, index) => {
-				const id = ids[index] ?? park.id;
-				void logCursorToolArgs({ toolCallId: id, name: park.name, raw: park.args, translated: toolArguments });
-				const call: ToolCall = {
-					type: "toolCall",
-					id,
-					name: park.name,
-					arguments: toolArguments,
-				};
-				current.partial.content.push(call);
-				const at = current.partial.content.length - 1;
-				current.stream.push({ type: "toolcall_start", contentIndex: at, partial: current.partial });
-				current.stream.push({ type: "toolcall_end", contentIndex: at, toolCall: call, partial: current.partial });
-			});
+	const fresh = freshParks();
+	if (fresh.length === 0) return;
+	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length >= expectedToolCount) {
+		clearFlushTimer();
+		queueMicrotask(() => flushParks());
+		return;
+	}
+	clearFlushTimer();
+	flushTimer = setTimeout(() => {
+		flushTimer = undefined;
+		flushParks();
+	}, FLUSH_QUIET_MS);
+}
+
+function flushParks(): void {
+	const current = sink;
+	if (!current || current.closed) return;
+	const fresh = freshParks();
+	if (fresh.length === 0) return;
+	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length < expectedToolCount) return;
+	clearFlushTimer();
+	expectedToolCount = undefined;
+	// The Pi stream closes on toolUse while wait() stays open. The next provider call resolves these parks.
+	current.blocks.close();
+	for (const park of fresh) {
+		park.emitted = true;
+		const calls = piToolCalls(park.name, park.args);
+		const ids = calls.map((_, index) => index === 0 ? park.id : `${park.id}:${String(index)}`);
+		if (calls.length > 1) {
+			const split: SplitEdit = { park, ids, results: new Map() };
+			for (const id of ids) splitEdits.set(id, split);
 		}
-		current.partial.stopReason = "toolUse";
-		closeSink(current);
-		current.stream.push({ type: "done", reason: "toolUse", message: current.partial });
-	});
+		calls.forEach((toolArguments, index) => {
+			const id = ids[index] ?? park.id;
+			void logCursorToolArgs({ toolCallId: id, name: park.name, raw: park.args, translated: toolArguments });
+			const call: ToolCall = {
+				type: "toolCall",
+				id,
+				name: park.name,
+				arguments: toolArguments,
+			};
+			current.partial.content.push(call);
+			const at = current.partial.content.length - 1;
+			current.stream.push({ type: "toolcall_start", contentIndex: at, partial: current.partial });
+			current.stream.push({ type: "toolcall_end", contentIndex: at, toolCall: call, partial: current.partial });
+		});
+	}
+	current.partial.stopReason = "toolUse";
+	closeSink(current);
+	current.stream.push({ type: "done", reason: "toolUse", message: current.partial });
 }
 
 const PATH_ARGUMENT_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
@@ -525,6 +555,12 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		modelCalls.push(update.usage);
 		return;
 	}
+	if (update.type === "tool-requests-listed") {
+		if (!sink || sink.closed) return;
+		expectedToolCount = update.callCount;
+		scheduleFlush();
+		return;
+	}
 	if (update.type === "text-delta") {
 		if (!update.text) return;
 		const current = sink;
@@ -534,6 +570,7 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		}
 		current.blocks.appendText(update.text);
 		current.sawText = true;
+		scheduleFlush();
 		return;
 	}
 	if (update.type === "thinking-delta") {
@@ -562,6 +599,11 @@ function startDrive(run: Run, token: number, turn: CursorTurn): void {
 				return;
 			}
 			if (!current || current.closed) return;
+			if (freshParks().length > 0) {
+				expectedToolCount = undefined;
+				flushParks();
+				return;
+			}
 			applyModelCalls(current.partial.usage, modelCalls);
 			modelCalls = [];
 			const billed = await withMutedSdkOutput(() => live?.agent.getUsage() ?? Promise.resolve(undefined)).catch(() => undefined);
@@ -628,6 +670,8 @@ function cursorProject(system: string): { fs: FileSystem; settingSources: Array<
 
 async function dispose(): Promise<void> {
 	if (disposing) return disposing;
+	clearFlushTimer();
+	expectedToolCount = undefined;
 	splitEdits.clear();
 	const current = live;
 	live = undefined;

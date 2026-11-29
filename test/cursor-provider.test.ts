@@ -773,6 +773,43 @@ describe("streamCursor", () => {
 		await expect(toolResult).resolves.toBe("notes body");
 	});
 
+	it("keeps a sentence whole when tool calls start before its text arrives", async () => {
+		setCursorToolSource(() => [{ name: "echo", description: "Echo a label" }]);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; callCount?: number } }) => void;
+			local?: { customTools?: { echo?: { execute: (args: { label: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.echo?.execute;
+			if (!execute) throw new Error("expected an echo custom tool");
+			const first = execute({ label: "first" }, { toolCallId: "call-1" });
+			const second = execute({ label: "second" }, { toolCallId: "call-2" });
+			setTimeout(() => {
+				options.onDelta?.({ update: { type: "text-delta", text: "The pin" } });
+				options.onDelta?.({ update: { type: "text-delta", text: " is updated. Next I will run checks." } });
+				options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			}, 10);
+			return {
+				wait: () => Promise.all([first, second]).then(
+					() => ({ status: "finished" as const, result: "done" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "update the pin", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toEqual([
+			{ type: "text", text: "The pin is updated. Next I will run checks." },
+			{ type: "toolCall", id: "call-1", name: "echo", arguments: { label: "first" } },
+			{ type: "toolCall", id: "call-2", name: "echo", arguments: { label: "second" } },
+		]);
+	});
+
 	it("sends a user message that arrives with a parked tool result", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let toolResult: Promise<unknown> | undefined;
