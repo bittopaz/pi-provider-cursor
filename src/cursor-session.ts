@@ -128,12 +128,22 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const matched = matchingResults(turn.messages);
 
 		if (parks.size > 0 && matched.length > 0 && !signal?.aborted) {
+			const lastResult = matched[matched.length - 1];
+			const cutoff = lastResult ? turn.messages.lastIndexOf(lastResult) : -1;
+			const steer = cursorPendingUserText(cutoff >= 0 ? turn.messages.slice(cutoff + 1) : []).trim();
 			for (const message of matched) resolvePark(message);
-			openSink(turn);
-			watch(signal);
-			await turn.options?.onResponse?.({ status: 200, headers: {} }, turn.model);
-			if (live) live.seen = remember(turn.messages);
-			return;
+			// send() throws while this run is waiting on the tool. A user message
+			// after the result has to start a new run, or marking the transcript
+			// seen here drops it.
+			if (steer) {
+				await dispose();
+			} else {
+				openSink(turn);
+				watch(signal);
+				await turn.options?.onResponse?.({ status: 200, headers: {} }, turn.model);
+				if (live) live.seen = remember(turn.messages);
+				return;
+			}
 		}
 
 		if (parks.size > 0) {

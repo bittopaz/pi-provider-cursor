@@ -773,6 +773,67 @@ describe("streamCursor", () => {
 		await expect(toolResult).resolves.toBe("notes body");
 	});
 
+	it("sends a user message that arrives with a parked tool result", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			if (send.mock.calls.length > 1) {
+				return {
+					wait: async () => ({ status: "finished" as const, result: "steered" }),
+					cancel: async () => undefined,
+				};
+			}
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "README.org" }, { toolCallId: "call-steer" });
+			return {
+				wait: () => toolResult?.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		const steered = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-steer", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-steer",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{ role: "user", content: "stop and answer briefly", timestamp: 4 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(steered.stopReason).toBe("stop");
+		expect(steered.errorMessage).toBeUndefined();
+		expect(steered.content).toEqual([{ type: "text", text: "steered" }]);
+		expect(send).toHaveBeenCalledTimes(2);
+		expect(String(send.mock.calls[1]?.[0])).toContain("stop and answer briefly");
+		expect(String(send.mock.calls[1]?.[0])).toContain("notes body");
+	});
+
 	it("continues from a tool result when that tool call is requested again", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let execute: ((args: { path: string }, context: { toolCallId: string }) => Promise<unknown>) | undefined;
