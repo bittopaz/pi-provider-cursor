@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+A turn that makes several model calls counts every call in the footer token totals and catalog cost. The context percentage still uses the latest call.
+
 Setting `PI_CURSOR_TOOL_ARGS_DEBUG` to any value but `0`, `false`, `no`, or `off` appends one JSON line per forwarded tool call to `PI_CURSOR_TOOL_ARGS_DEBUG_FILE`, defaulting to `/tmp/cursor-tool-args-debug.jsonl`. Each line records the arguments as the Cursor agent delivered them and after the `file_path` to `path` translation, the pair needed to tell a model that omitted the file parameter from a delivery that lost it after emission. The lines hold full tool arguments, so the log stays opt-in.
 
 Tools whose input schema declares a `path` property carry a one-sentence reminder in their description that the file location parameter is `path`. Cursor's native tools name it `file_path`, and models trained on that convention sometimes drop the parameter from custom tool calls instead of translating it.

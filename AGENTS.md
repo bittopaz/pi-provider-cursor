@@ -23,6 +23,6 @@ This package is a Pi extension. It registers the `cursor` provider, lists models
 
 `npm test`, `npm run typecheck`, and `npm run build`. The GitHub workflows run those commands.
 
-The verify skill in `.agents/skills/verify/` drives this contract against real Cursor calls: tool forwarding, the model table, thinking, fast, and agent reuse. Run `verify.sh prepare` and `verify.sh doctor`, then the drive for the behavior you changed.
+The verify skill in `.agents/skills/verify/` drives this contract against real Cursor calls: tool forwarding, the model table, thinking, fast, agent reuse, and multi-call usage totals. Run `verify.sh prepare` and `verify.sh doctor`, then the drive for the behavior you changed.
 
 A behavior change that the types do not settle needs one real Cursor call. Keep that call under $5. Use a short prompt, read `usage.cost.total` when the SDK reports it, and do not send a second prompt if the first call already reached the cap.

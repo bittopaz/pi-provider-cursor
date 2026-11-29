@@ -306,7 +306,7 @@ describe("streamCursor", () => {
 		expect(message.usage.totalTokens).toBe(2);
 	});
 
-	it("uses the last model call as context size when the agent bill is larger", async () => {
+	it("sums every model call for spend and keeps the last call as context size", async () => {
 		sdk.create.mockResolvedValue({
 			send: vi.fn(async (_text: string, options: { onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } } }) => void }) => {
 				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-1", usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 400, cacheWriteTokens: 0 } } });
@@ -334,9 +334,9 @@ describe("streamCursor", () => {
 		]), { apiKey: "test-key" }).result();
 
 		expect(message.usage.totalTokens).toBe(1220);
-		expect(message.usage.input).toBe(700);
-		expect(message.usage.output).toBe(20);
-		expect(message.usage.cacheRead).toBe(500);
+		expect(message.usage.input).toBe(1300);
+		expect(message.usage.output).toBe(30);
+		expect(message.usage.cacheRead).toBe(900);
 		expect(message.usage.cost.total).toBe(0.5);
 		expect(message.usage.cost.totalFromProvider).toBe(true);
 	});
@@ -377,6 +377,54 @@ describe("streamCursor", () => {
 		expect(message.usage.input).toBe(2067);
 		expect(message.usage.cacheRead).toBe(1280);
 		expect(message.usage.output).toBe(17);
+		expect(message.usage.cost.total).toBeCloseTo(total, 10);
+		expect(message.usage.cost.totalFromProvider).not.toBe(true);
+	});
+
+	it("prices every model call from the catalog when Cursor billing is unavailable", async () => {
+		const grok = {
+			...model,
+			id: "grok-4.6",
+			cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 },
+		};
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: { onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; reasoningTokens?: number } } }) => void }) => {
+				options.onDelta({
+					update: {
+						type: "model-call-completed",
+						modelCallId: "call-1",
+						usage: { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 400, cacheWriteTokens: 0, reasoningTokens: 4 },
+					},
+				});
+				options.onDelta({
+					update: {
+						type: "model-call-completed",
+						modelCallId: "call-2",
+						usage: { inputTokens: 1200, outputTokens: 20, cacheReadTokens: 500, cacheWriteTokens: 0, reasoningTokens: 6 },
+					},
+				});
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return {
+					wait: async () => ({ status: "finished", result: "done" }),
+					cancel: async () => undefined,
+				};
+			}),
+			getUsage: async () => {
+				throw new Error("[feature_unavailable] This feature is not available for your account");
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(grok, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		const total = (2 * 1300 + 6 * 30 + 0.5 * 900) / 1_000_000;
+		expect(message.usage.input).toBe(1300);
+		expect(message.usage.output).toBe(30);
+		expect(message.usage.cacheRead).toBe(900);
+		expect(message.usage.reasoning).toBe(10);
+		expect(message.usage.totalTokens).toBe(1220);
 		expect(message.usage.cost.total).toBeCloseTo(total, 10);
 		expect(message.usage.cost.totalFromProvider).not.toBe(true);
 	});

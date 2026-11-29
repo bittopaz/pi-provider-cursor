@@ -88,7 +88,7 @@ let driveToken = 0;
 let flushQueued = false;
 let unwatch: (() => void) | undefined;
 let disposing: Promise<void> | undefined;
-let latestModelCall: ModelCallTokens | undefined;
+let modelCalls: ModelCallTokens[] = [];
 let chargedCentsApplied = 0;
 
 type ModelCallTokens = {
@@ -168,7 +168,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const message: string | SDKUserMessage = images.length > 0 ? { text, images } : text;
 		const current = openSink(turn);
 		watch(signal);
-		latestModelCall = undefined;
+		modelCalls = [];
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
 			onDelta: ({ update }) => applyUpdate(update, turn),
@@ -372,7 +372,7 @@ function watch(signal: AbortSignal | undefined): void {
 function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 	void turn.options?.onProviderStreamEvent?.(update, turn.model);
 	if (update.type === "model-call-completed") {
-		latestModelCall = update.usage;
+		modelCalls.push(update.usage);
 		return;
 	}
 	if (update.type === "text-delta") {
@@ -412,8 +412,8 @@ function startDrive(run: Run, token: number, turn: CursorTurn): void {
 				return;
 			}
 			if (!current || current.closed) return;
-			applyModelCall(current.partial.usage, latestModelCall);
-			latestModelCall = undefined;
+			applyModelCalls(current.partial.usage, modelCalls);
+			modelCalls = [];
 			const billed = await withMutedSdkOutput(() => live?.agent.getUsage() ?? Promise.resolve(undefined)).catch(() => undefined);
 			if (token !== driveToken || current.closed) return;
 			if (billed?.cost) {
@@ -476,7 +476,7 @@ async function dispose(): Promise<void> {
 	live = undefined;
 	held.text = "";
 	held.thinking = "";
-	latestModelCall = undefined;
+	modelCalls = [];
 	chargedCentsApplied = 0;
 	driveToken += 1;
 	unwatch?.();
@@ -571,16 +571,52 @@ function applyCatalogCost(usage: Usage, model: Model<Api>): void {
 	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
 
-function applyModelCall(usage: Usage, call: ModelCallTokens | undefined): void {
-	if (!call) return;
+function applyModelCalls(usage: Usage, calls: readonly ModelCallTokens[]): void {
+	const last = calls.at(-1);
+	if (!last) return;
+	let input = 0;
+	let output = 0;
+	let cacheRead = 0;
+	let cacheWrite = 0;
+	let reasoning = 0;
+	let sawReasoning = false;
+	for (const call of calls) {
+		const split = splitModelCall(call);
+		input += split.input;
+		output += split.output;
+		cacheRead += split.cacheRead;
+		cacheWrite += split.cacheWrite;
+		if (split.reasoning !== undefined) {
+			sawReasoning = true;
+			reasoning += split.reasoning;
+		}
+	}
+	usage.input = input;
+	usage.output = output;
+	usage.cacheRead = cacheRead;
+	usage.cacheWrite = cacheWrite;
+	// Pi sums the fields above for the footer. Context percentage reads totalTokens
+	// from the last assistant message, so that field stays the latest call.
+	usage.totalTokens = last.inputTokens + last.outputTokens;
+	if (sawReasoning) usage.reasoning = reasoning;
+}
+
+function splitModelCall(call: ModelCallTokens): {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	reasoning?: number;
+} {
 	const cache = call.cacheReadTokens + call.cacheWriteTokens;
 	const cacheFits = cache <= call.inputTokens;
-	usage.input = cacheFits ? call.inputTokens - cache : call.inputTokens;
-	usage.output = call.outputTokens;
-	usage.cacheRead = cacheFits ? call.cacheReadTokens : 0;
-	usage.cacheWrite = cacheFits ? call.cacheWriteTokens : 0;
-	usage.totalTokens = call.inputTokens + call.outputTokens;
-	if (call.reasoningTokens !== undefined) usage.reasoning = call.reasoningTokens;
+	return {
+		input: cacheFits ? call.inputTokens - cache : call.inputTokens,
+		output: call.outputTokens,
+		cacheRead: cacheFits ? call.cacheReadTokens : 0,
+		cacheWrite: cacheFits ? call.cacheWriteTokens : 0,
+		...(call.reasoningTokens !== undefined ? { reasoning: call.reasoningTokens } : {}),
+	};
 }
 
 class OpenBlocks {

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive pi-provider-cursor through an isolated Pi print session and prove Cursor model listing, replies, thinking, fast off, tool use, a second turn, and a side-request completion. Use when verifying this extension's user-facing provider behavior.
+description: Drive pi-provider-cursor through an isolated Pi print session and prove Cursor model listing, replies, thinking, fast off, tool use, multi-call usage totals, a second turn, and a side-request completion. Use when verifying this extension's user-facing provider behavior.
 ---
 
 # Verify pi-provider-cursor
@@ -60,6 +60,7 @@ The short system prompt, disabled tools (unless the feature enables one), and sk
 | Read a file | `verify.sh tool` |
 | Extension tool | `verify.sh toolext` |
 | Second turn | `verify.sh continue` |
+| Multi-call usage | `verify.sh usage` |
 | Side completion | `verify.sh sidereq` |
 
 Recipes and pass conditions are in [features/](features/README.md). Drive one feature per invocation. A feature whose precondition is unmet exits 2 and names the gap; do not count another feature as a substitute.
@@ -111,4 +112,4 @@ export VERIFY_RUN_ID="verify-$(date +%Y%m%dT%H%M%S)"
 test -s "/tmp/pi-cursor-verify/${VERIFY_RUN_ID}/evidence/reply/events.jsonl"
 ```
 
-Subcommands: `prepare`, `doctor`, `models`, `reply`, `thinking`, `fast`, `tool`, `toolext`, `continue`, `sidereq`, `cleanup`.
+Subcommands: `prepare`, `doctor`, `models`, `reply`, `thinking`, `fast`, `tool`, `toolext`, `continue`, `usage`, `sidereq`, `cleanup`.

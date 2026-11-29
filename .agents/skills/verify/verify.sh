@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated Pi print-mode harness for the cursor provider extension.
-# Usage: verify.sh <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|sidereq|cleanup>
+# Usage: verify.sh <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>
 # Set VERIFY_RUN_ID to share one run across subcommands.
 set -euo pipefail
 umask 077
@@ -32,7 +32,7 @@ PI_COMMON=(
 )
 
 usage() {
-  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|sidereq|cleanup>" >&2
+  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>" >&2
   exit 2
 }
 
@@ -522,6 +522,71 @@ print("tool=fixture_marker isError=false text-has=fixture-marker")
 PY
 }
 
+usage_run() {
+  load_env
+  doctor >/dev/null
+  printf 'verify-marker\n' >"$SCRATCH_DIR/marker.txt"
+  local out="$EVIDENCE_DIR/usage/events.jsonl"
+  local err="$EVIDENCE_DIR/usage/stderr.txt"
+  local status=0
+  run_pi "$out" "$err" \
+    pi "${PI_COMMON[@]}" --tools read --model cursor/grok-4.6 --thinking off -p -- \
+    "Read marker.txt and reply with its exact contents." || status=$?
+  echo "exit=$status" | tee "$EVIDENCE_DIR/usage/meta.txt"
+  if [[ "$status" -ne 0 ]]; then
+    cat "$err" >&2
+    exit "$status"
+  fi
+  python3 - "$out" "$SCRATCH_DIR" <<'PY' | tee -a "$EVIDENCE_DIR/usage/meta.txt"
+import json, os, sys
+events, scratch = sys.argv[1:]
+rows = [json.loads(line) for line in open(events) if line.strip()]
+session_cwd = next((row.get("cwd") for row in rows if row.get("type") == "session"), "")
+if os.path.realpath(session_cwd or "") != os.path.realpath(scratch):
+    raise SystemExit("usage run cwd is not the scratch dir")
+ends = [row for row in rows if row.get("type") == "tool_execution_end" and row.get("toolName") == "read"]
+if not ends or ends[-1].get("isError") is not False:
+    raise SystemExit("read tool did not finish successfully")
+assistants = [
+    row["message"] for row in rows
+    if row.get("type") == "message_end" and row.get("message", {}).get("role") == "assistant"
+]
+if not any(message.get("stopReason") == "toolUse" for message in assistants):
+    raise SystemExit("no toolUse assistant message")
+final = assistants[-1]
+if final.get("provider") != "cursor" or final.get("model") != "grok-4.6" or final.get("stopReason") != "stop":
+    raise SystemExit(f"final message {final.get('provider')}/{final.get('model')} stop={final.get('stopReason')}")
+text = ""
+for block in final.get("content") or []:
+    if isinstance(block, dict) and block.get("type") == "text":
+        text += block.get("text", "")
+if "verify-marker" not in text:
+    raise SystemExit(f"reply missing marker: {text!r}")
+
+def components(message):
+    usage = message.get("usage") or {}
+    return sum(usage.get(name) or 0 for name in ("input", "output", "cacheRead", "cacheWrite"))
+
+final_usage = final.get("usage") or {}
+final_components = components(final)
+context_tokens = final_usage.get("totalTokens") or 0
+if not (context_tokens > 0 and final_components > context_tokens):
+    raise SystemExit(
+        f"final usage is not a multi-call sum: components={final_components} totalTokens={context_tokens}"
+    )
+all_components = sum(components(message) for message in assistants)
+if all_components != final_components:
+    raise SystemExit(f"assistant usage summed to {all_components}, final message has {final_components}")
+cost = (final_usage.get("cost") or {}).get("total")
+if not isinstance(cost, (int, float)) or cost > 5:
+    raise SystemExit(f"cost {cost}")
+print(
+    f"tool=read calls-sum={final_components}>context={context_tokens} "
+    f"once={all_components} cost={cost}"
+)
+PY
+}
+
 continue_run() {
   load_env
   doctor >/dev/null
@@ -647,6 +712,7 @@ case "$cmd" in
   tool) tool ;;
   toolext) toolext ;;
   continue) continue_run ;;
+  usage) usage_run ;;
   sidereq) sidereq ;;
   cleanup) cleanup ;;
   *) usage ;;
