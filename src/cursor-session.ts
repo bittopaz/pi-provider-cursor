@@ -269,6 +269,14 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 			...(spec.inputSchema ? { inputSchema: spec.inputSchema } : {}),
 			execute: (args, context) => {
 				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
+					const retryId = context.toolCallId;
+					if ((!sink || sink.closed) && (retryId === undefined || !parks.has(retryId))) {
+						resolve({
+							content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
+							isError: true,
+						});
+						return;
+					}
 					const id = context.toolCallId ?? randomUUID();
 					const previous = parks.get(id);
 					if (previous && settle(previous)) previous.reject(new Error("Cursor tool call was replaced."));
@@ -383,7 +391,8 @@ function settle(park: Park): boolean {
 // execute() runs before the sentence's text deltas. On one grok-4.7 step the
 // widest text gap was 28ms, and tool-requests-listed followed the last text
 // by 11ms. The list flushes once every announced call is parked. This quiet
-// gap flushes a step that never sends the list.
+// gap flushes the calls that arrived, including when the announced count is
+// higher than that set. Waiting for the missing calls leaves the run parked.
 const FLUSH_QUIET_MS = 100;
 
 function freshParks(): Park[] {
@@ -407,6 +416,10 @@ function scheduleFlush(): void {
 	clearFlushTimer();
 	flushTimer = setTimeout(() => {
 		flushTimer = undefined;
+		// The announced count can stay above the calls that parked. Holding
+		// the step open for the missing ones leaves the run parked and the
+		// UI on "working...".
+		expectedToolCount = undefined;
 		flushParks();
 	}, FLUSH_QUIET_MS);
 }

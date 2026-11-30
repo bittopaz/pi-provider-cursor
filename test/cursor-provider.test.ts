@@ -810,6 +810,91 @@ describe("streamCursor", () => {
 		]);
 	});
 
+	it("delivers the parked tool call when the announced count is never met", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			toolResult = execute({ path: "README.org" }, { toolCallId: "call-short" });
+			return {
+				wait: () => toolResult?.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const pending = streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 30_000 }).result();
+		const called = await Promise.race([
+			pending.then((message) => message),
+			new Promise<"still-working">((resolve) => setTimeout(() => resolve("still-working"), 400)),
+		]);
+
+		expect(called).toMatchObject({
+			stopReason: "toolUse",
+			content: expect.arrayContaining([{
+				type: "toolCall",
+				id: "call-short",
+				name: "read",
+				arguments: { path: "README.org" },
+			}]),
+		});
+	});
+
+	it("settles a tool call that arrives after its step was delivered", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let late: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			const first = execute({ path: "README.org" }, { toolCallId: "call-short" });
+			setTimeout(() => {
+				late = execute({ path: "later.org" }, { toolCallId: "call-late" });
+			}, 250);
+			return {
+				wait: () => first.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-short",
+			name: "read",
+			arguments: { path: "README.org" },
+		});
+
+		const settled = await Promise.race([
+			new Promise<unknown>((resolve) => setTimeout(() => late?.then(resolve, resolve), 300)),
+			new Promise<"still-parked">((resolve) => setTimeout(() => resolve("still-parked"), 800)),
+		]);
+		expect(settled).toEqual({
+			content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
+			isError: true,
+		});
+	});
+
 	it("sends a user message that arrives with a parked tool result", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let toolResult: Promise<unknown> | undefined;

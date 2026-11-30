@@ -4,11 +4,12 @@
 
 ### Fixed
 
-- Fixed an `edit` of more than one file failing with `Could not find edits[N]` because every hunk was applied to the top-level path. Pi's edit schema names one file for the whole call, so the schema Cursor sees adds `path` on each hunk and the description says a hunk that omits it uses the top-level path.
-- Fixed an assistant sentence that split around a tool result when Cursor starts the tool calls before the sentence finishes streaming. The toolUse message keeps the whole sentence and every tool call from that step.
-- Fixed `write` calls that arrive with Cursor's `contents` argument and no `content` failing Pi validation before the file is written. The provider renames `contents` to `content`, and keeps `content` when both are present.
-- Fixed a user message that arrives while a tool call is parked disposing the agent and resending the transcript. The message is steered into the active run. When that run does not take it, the same agent is sent only the new text.
-- Fixed `edit` calls that put `path` on each hunk and omit the top-level `path` failing validation before any edit runs. Each file is delivered as its own edit with that path at the top level.
+- Fixed a step staying open when Cursor announces more tool calls than it parks. The quiet gap delivers the calls that arrived, and a new call after that step settles as an error.
+- Fixed an `edit` of more than one file failing with `Could not find edits[N]`. Each hunk names its own file, because every hunk was applied to the top-level path.
+- Fixed an assistant sentence that split around a tool result. The toolUse message keeps the whole sentence, because Cursor starts the tool calls before the sentence finishes.
+- Fixed `write` calls that send `contents` and omit `content` failing validation. The provider renames `contents` to `content`.
+- Fixed a user message that arrives during a parked tool call disposing the agent. The message is steered into the active run.
+- Fixed `edit` calls that put `path` only on the hunks failing validation. Each file is delivered as its own edit.
 
 ## [0.0.3] - 2026-11-29
 
