@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Fixed a turn staying parked after the host lost its default route. The run stops with `Network is down; the run was cancelled.` A parked tool call still waits, because that wait is on Pi. A Cursor reconnect while the route is gone cancels the turn, so the run does not resume when the network returns.
 - Fixed a session parking forever when Cursor holds the connection open but sends nothing. A turn with no Cursor activity for `timeoutMs`, ten minutes by default, now fails with `Cursor sent nothing for ...; the run was cancelled.`, and a parked tool call re-arms that watchdog.
 
 - Fixed an `edit` of more than one file failing with `Could not find edits[N]` because every hunk was applied to the top-level path. Pi's edit schema names one file for the whole call, so the schema Cursor sees adds `path` on each hunk and the description says a hunk that omits it uses the top-level path.

@@ -23,7 +23,8 @@ vi.mock("@cursor/sdk", () => ({
 }));
 
 import { cursorModelFromListItem } from "../src/cursor-models.js";
-import { resetCursorSession, setCursorToolSource, streamCursor } from "../src/cursor-provider.js";
+import { resetCursorSession, setCursorRouteProbe, setCursorToolSource, streamCursor } from "../src/cursor-provider.js";
+import { classifyRouteProbe } from "../src/cursor-session.js";
 
 const model = {
 	id: "test-model",
@@ -1387,5 +1388,248 @@ describe("streamCursor", () => {
 
 		await new Promise((resolve) => setTimeout(resolve, 250));
 		expect(cancel).toHaveBeenCalled();
+	});
+
+	it("cancels a silent turn after two down route checks", async () => {
+		setCursorRouteProbe(async () => "down", 30);
+		const cancel = vi.fn(async () => undefined);
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async () => ({
+				wait: () => new Promise(() => undefined),
+				cancel,
+			})),
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 5_000 }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toBe("Network is down; the run was cancelled.");
+		expect(cancel).toHaveBeenCalled();
+	});
+
+	it("keeps the turn when a single route check misses", async () => {
+		let checks = 0;
+		setCursorRouteProbe(async () => {
+			checks += 1;
+			return checks === 1 ? "down" : "up";
+		}, 20);
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async () => ({
+				wait: () => new Promise((resolve) => {
+					setTimeout(() => resolve({ status: "finished", result: "still here" }), 120);
+				}),
+				cancel: async () => undefined,
+			})),
+			getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 5_000 }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "still here" }]);
+		expect(checks).toBeGreaterThan(1);
+	});
+
+	it("cancels when Cursor reconnects while the route is down", async () => {
+		setCursorRouteProbe(async () => "down", 60_000);
+		let notify: ((state: { state: "reconnecting"; attempt: number }) => void) | undefined;
+		const cancel = vi.fn(async () => undefined);
+		sdk.create.mockImplementation(async (options: { local?: { onConnectionStateChange?: typeof notify } }) => {
+			notify = options.local?.onConnectionStateChange;
+			return {
+				send: vi.fn(async () => ({
+					wait: () => new Promise(() => undefined),
+					cancel,
+				})),
+				getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+				[Symbol.asyncDispose]: async () => undefined,
+			};
+		});
+
+		const pending = streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 800 }).result();
+		for (let i = 0; i < 50 && notify === undefined; i += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		if (!notify) throw new Error("Agent.create did not receive onConnectionStateChange");
+		notify({ state: "reconnecting", attempt: 1 });
+
+		const message = await pending;
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toBe("Network is down; the run was cancelled.");
+		expect(cancel).toHaveBeenCalled();
+	});
+
+	it("keeps the turn when Cursor reconnects and the route is up", async () => {
+		setCursorRouteProbe(async () => "up", 20);
+		let notify: ((state: { state: "reconnecting"; attempt: number }) => void) | undefined;
+		sdk.create.mockImplementation(async (options: { local?: { onConnectionStateChange?: typeof notify } }) => {
+			notify = options.local?.onConnectionStateChange;
+			return {
+				send: vi.fn(async () => ({
+					wait: () => new Promise((resolve) => {
+						setTimeout(() => resolve({ status: "finished", result: "back" }), 80);
+					}),
+					cancel: async () => undefined,
+				})),
+				getUsage: async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
+				[Symbol.asyncDispose]: async () => undefined,
+			};
+		});
+
+		const pending = streamCursor(model, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 5_000 }).result();
+		for (let i = 0; i < 50 && notify === undefined; i += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		if (!notify) throw new Error("Agent.create did not receive onConnectionStateChange");
+		notify({ state: "reconnecting", attempt: 2 });
+
+		const message = await pending;
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "back" }]);
+	});
+
+	it("keeps a parked tool waiting while the route is down", async () => {
+		setCursorRouteProbe(async () => "down", 20);
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "slow.log" }, { toolCallId: "call-slow" });
+			return {
+				wait: () => toolResult?.then(
+					(result) => ({ status: "finished" as const, result: `saw ${String(result)}` }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the log", timestamp: 1 },
+		]), { apiKey: "test-key", timeoutMs: 5_000 }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		await new Promise((resolve) => setTimeout(resolve, 120));
+
+		const answered = await streamCursor(model, transcript([
+			{ role: "user", content: "read the log", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-slow", name: "read", arguments: { path: "slow.log" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-slow",
+				toolName: "read",
+				content: [{ type: "text", text: "slow body" }],
+				isError: false,
+				timestamp: 3,
+			},
+		]), { apiKey: "test-key", timeoutMs: 5_000 }).result();
+
+		expect(answered.stopReason).toBe("stop");
+		expect(answered.content).toEqual([{ type: "text", text: "saw slow body" }]);
+		expect(sdk.create).toHaveBeenCalledTimes(1);
+	});
+
+	it("cancels the follow-up turn when the route drops after a tool was parked", async () => {
+		let down = false;
+		setCursorRouteProbe(async () => (down ? "down" : "up"), 20);
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const cancel = vi.fn(async (): Promise<void> => undefined);
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			if (send.mock.calls.length > 1) {
+				down = true;
+				return {
+					wait: () => new Promise<never>(() => undefined),
+					cancel,
+				};
+			}
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "README.org" }, { toolCallId: "call-steer" });
+			return {
+				wait: () => toolResult?.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async (): Promise<void> => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		const steered = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-steer", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-steer",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{ role: "user", content: "stop and answer briefly", timestamp: 4 },
+		]), { apiKey: "test-key", timeoutMs: 400 }).result();
+
+		expect(steered.stopReason).toBe("error");
+		expect(steered.errorMessage).toBe("Network is down; the run was cancelled.");
+		expect(cancel).toHaveBeenCalled();
+	});
+});
+
+describe("classifyRouteProbe", () => {
+	it("treats an empty linux default route as down and a failed command as up", () => {
+		expect(classifyRouteProbe("linux", false, "", "")).toBe("down");
+		expect(classifyRouteProbe("linux", false, "default via 10.0.0.1 dev eth0\n", "")).toBe("up");
+		expect(classifyRouteProbe("linux", true, "", "command failed")).toBe("up");
+	});
+
+	it("treats a darwin miss as down only when the table has no route", () => {
+		expect(classifyRouteProbe("darwin", false, "route to: default\n", "")).toBe("up");
+		expect(classifyRouteProbe("darwin", true, "", "route: writing to routing socket: not in table\n")).toBe("down");
+		expect(classifyRouteProbe("darwin", true, "", "route: not found")).toBe("up");
+	});
+
+	it("ignores platforms other than linux and darwin", () => {
+		expect(classifyRouteProbe("win32", true, "", "not in table")).toBe("up");
 	});
 });

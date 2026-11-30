@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import {
 	type SDKAgent,
 	type SDKCustomTool,
 	type SDKCustomToolContent,
+	type SDKConnectionState,
 	type SDKCustomToolResult,
 	type SDKJsonValue,
 	type SDKUserMessage,
@@ -46,6 +48,9 @@ const ABORTED = "Cursor request was aborted.";
 // with no SDK activity. A parked tool call re-arms it, because the run then
 // waits on Pi, not on the network. Pi's timeoutMs overrides the default.
 const DEFAULT_IDLE_TIMEOUT_MS = 600_000;
+const DEFAULT_NETWORK_PROBE_MS = 2_000;
+const NETWORK_DOWN_STRIKES = 2;
+const NETWORK_DOWN = "Network is down; the run was cancelled.";
 
 export type CursorToolSpec = {
 	name: string;
@@ -126,6 +131,7 @@ export function setCursorToolSource(source: () => CursorToolSpec[]): void {
 
 export async function resetCursorSession(): Promise<void> {
 	rejectParks("Cursor agent was replaced.");
+	setCursorRouteProbe();
 	await dispose();
 }
 
@@ -255,12 +261,15 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const sendToken = driveToken;
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
-			onDelta: ({ update }) => applyUpdate(update, turn),
-			...(specs.length > 0 ? { local: { customTools: customTools(specs, signal) } } : {}),
+			onDelta: ({ update }) => {
+				if (sendToken !== driveToken) return;
+				applyUpdate(update, turn);
+			},
+			...(specs.length > 0 ? { local: { customTools: customTools(specs, signal, () => sendToken === driveToken) } } : {}),
 		}));
 		if (sendToken !== driveToken) {
 			// The watchdog tore the turn down while send() was pending.
-			await sent.cancel().catch(() => undefined);
+			await abandon(sent.cancel().catch(() => undefined));
 			return;
 		}
 		agent.run = sent;
@@ -283,7 +292,11 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 	}
 }
 
-function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | undefined): Record<string, SDKCustomTool> {
+function customTools(
+	specs: readonly CursorToolSpec[],
+	signal: AbortSignal | undefined,
+	active: () => boolean = () => true,
+): Record<string, SDKCustomTool> {
 	const tools: Record<string, SDKCustomTool> = {};
 	for (const spec of specs) {
 		tools[spec.name] = {
@@ -291,6 +304,10 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 			...(spec.inputSchema ? { inputSchema: spec.inputSchema } : {}),
 			execute: (args, context) => {
 				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
+					if (!active()) {
+						reject(new Error("Cursor tool call was abandoned."));
+						return;
+					}
 					noteCursorActivity();
 					const id = context.toolCallId ?? randomUUID();
 					const previous = parks.get(id);
@@ -560,10 +577,147 @@ function closeSink(current: Sink): void {
 let idleWatchdog: ReturnType<typeof setTimeout> | undefined;
 let idleWatchdogTurn: CursorTurn | undefined;
 
+type RouteState = "up" | "down";
+
+let routeProbe: () => Promise<RouteState> = probeDefaultRoute;
+let networkProbeMs = DEFAULT_NETWORK_PROBE_MS;
+let networkTimer: ReturnType<typeof setInterval> | undefined;
+let networkDownStrikes = 0;
+let networkProbeToken = 0;
+let detachOnFailure = false;
+
+export function setCursorRouteProbe(probe?: () => Promise<RouteState>, intervalMs?: number): void {
+	routeProbe = probe ?? probeDefaultRoute;
+	networkProbeMs = intervalMs !== undefined && intervalMs > 0 ? intervalMs : DEFAULT_NETWORK_PROBE_MS;
+}
+
+export function classifyRouteProbe(
+	platform: NodeJS.Platform,
+	failed: boolean,
+	stdout: string,
+	stderr: string,
+): RouteState {
+	if (platform === "linux") {
+		if (failed) return "up";
+		return stdout.trim() === "" ? "down" : "up";
+	}
+	if (platform === "darwin") {
+		if (!failed) return "up";
+		return `${stdout}\n${stderr}`.includes("not in table") ? "down" : "up";
+	}
+	return "up";
+}
+
+function probeDefaultRoute(): Promise<RouteState> {
+	const platform = process.platform;
+	if (platform !== "darwin" && platform !== "linux") return Promise.resolve("up");
+	const command = platform === "linux" ? "ip" : "route";
+	const args = platform === "linux" ? ["route", "show", "default"] : ["-n", "get", "default"];
+	return new Promise((resolve) => {
+		execFile(command, args, { timeout: 1_000 }, (error, stdout, stderr) => {
+			resolve(classifyRouteProbe(platform, error !== null, stdout ?? "", stderr ?? ""));
+		});
+	});
+}
+
+function abandon(work: Promise<unknown>): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, 1_000);
+		work.then(() => {
+			clearTimeout(timer);
+			resolve();
+		}, () => {
+			clearTimeout(timer);
+			resolve();
+		});
+	});
+}
+
+function onCursorConnectionState(state: SDKConnectionState): void {
+	const turn = idleWatchdogTurn;
+	if (!turn) return;
+	if (state.state === "connected") {
+		networkDownStrikes = 0;
+		return;
+	}
+	void probeNetwork(turn, true);
+}
+
+function armNetworkProbe(): void {
+	if (networkTimer !== undefined) return;
+	networkDownStrikes = 0;
+	const turnToken = networkProbeToken;
+	networkTimer = setInterval(() => {
+		if (turnToken !== networkProbeToken) return;
+		const current = idleWatchdogTurn;
+		if (current === undefined) return;
+		void probeNetwork(current, false);
+	}, networkProbeMs);
+	networkTimer.unref();
+}
+
+function clearNetworkProbe(): void {
+	if (networkTimer !== undefined) clearInterval(networkTimer);
+	networkTimer = undefined;
+	networkDownStrikes = 0;
+	networkProbeToken += 1;
+}
+
+let networkProbeBusy = false;
+
+async function probeNetwork(turn: CursorTurn, reconnecting: boolean): Promise<void> {
+	if (networkProbeBusy) return;
+	if (parks.size > 0) {
+		networkDownStrikes = 0;
+		return;
+	}
+	networkProbeBusy = true;
+	const token = networkProbeToken;
+	try {
+		let state: RouteState = "up";
+		try {
+			state = await routeProbe();
+		} catch {
+			state = "up";
+		}
+		if (token !== networkProbeToken || idleWatchdogTurn !== turn) return;
+		if (parks.size > 0) {
+			networkDownStrikes = 0;
+			return;
+		}
+		if (state === "up") {
+			networkDownStrikes = 0;
+			return;
+		}
+		if (!reconnecting) {
+			networkDownStrikes += 1;
+			if (networkDownStrikes < NETWORK_DOWN_STRIKES) return;
+		}
+		await onNetworkDown(turn);
+	} finally {
+		networkProbeBusy = false;
+	}
+}
+
+async function onNetworkDown(turn: CursorTurn): Promise<void> {
+	if (parks.size > 0) {
+		networkDownStrikes = 0;
+		return;
+	}
+	if (detachOnFailure || idleWatchdogTurn !== turn) return;
+	detachOnFailure = true;
+	rejectParks(NETWORK_DOWN);
+	const current = sink;
+	if (current && !current.closed) finishError(current, NETWORK_DOWN);
+	else fail(turn, NETWORK_DOWN);
+	await dispose();
+}
+
 function armIdleWatchdog(turn: CursorTurn): void {
 	clearTimeout(idleWatchdog);
 	idleWatchdog = undefined;
 	idleWatchdogTurn = turn;
+	armNetworkProbe();
 	const ms = turn.options?.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 	if (ms <= 0) return;
 	idleWatchdog = setTimeout(() => {
@@ -580,6 +734,7 @@ function clearIdleWatchdog(): void {
 	clearTimeout(idleWatchdog);
 	idleWatchdog = undefined;
 	idleWatchdogTurn = undefined;
+	clearNetworkProbe();
 }
 
 async function onIdleWatchdog(): Promise<void> {
@@ -718,6 +873,7 @@ async function createLive(
 			local: {
 				cwd: process.cwd(),
 				store: new JsonlLocalAgentStore(storeDir),
+				onConnectionStateChange: onCursorConnectionState,
 				...cursorProject(system),
 			},
 		}));
@@ -737,6 +893,8 @@ function cursorProject(system: string): { fs: FileSystem; settingSources: Array<
 
 async function dispose(): Promise<void> {
 	if (disposing) return disposing;
+	const detach = detachOnFailure;
+	detachOnFailure = false;
 	clearIdleWatchdog();
 	clearFlushTimer();
 	expectedToolCount = undefined;
@@ -752,9 +910,13 @@ async function dispose(): Promise<void> {
 	unwatch = undefined;
 	if (!current) return;
 	disposing = (async () => {
-		await current.run?.cancel().catch(() => undefined);
-		await current.agent[Symbol.asyncDispose]().catch(() => undefined);
-		await rm(current.storeDir, { recursive: true, force: true }).catch(() => undefined);
+		const shutdown = (async () => {
+			await current.run?.cancel().catch(() => undefined);
+			await current.agent[Symbol.asyncDispose]().catch(() => undefined);
+			await rm(current.storeDir, { recursive: true, force: true }).catch(() => undefined);
+		})();
+		if (detach) await abandon(shutdown);
+		else await shutdown;
 	})().finally(() => {
 		disposing = undefined;
 	});

@@ -9,11 +9,11 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import { resolveCursorApiKey } from "./cursor-api-key.js";
-import { resetCursorSession, runCursorTurn, setCursorToolSource } from "./cursor-session.js";
+import { resetCursorSession, runCursorTurn, setCursorRouteProbe, setCursorToolSource } from "./cursor-session.js";
 
 const MISSING_KEY = "Cursor needs an API key from CURSOR_API_KEY or /login.";
 
-export { resetCursorSession, setCursorToolSource };
+export { resetCursorSession, setCursorRouteProbe, setCursorToolSource };
 
 function emptyUsage(): Usage {
 	return {
