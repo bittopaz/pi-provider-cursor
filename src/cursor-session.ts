@@ -34,6 +34,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { cursorModelSelection } from "./cursor-models.js";
 import { logCursorToolArgs } from "./cursor-tool-args-debug.js";
+import { traceCursorTurn } from "./cursor-turn-trace.js";
 import { cursorToolResultText } from "./cursor-tool-result.js";
 import { withMutedSdkOutput } from "./cursor-output.js";
 import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages } from "./cursor-prompt.js";
@@ -147,8 +148,11 @@ async function resumeParked(turn: CursorTurn): Promise<void> {
 	if (live) live.seen = remember(turn.messages);
 }
 
+const DELTA_TYPES = new Set(["text-delta", "thinking-delta", "token-delta"]);
+
 export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 	const signal = turn.options?.signal;
+	void traceCursorTurn("open", { model: turn.model.id });
 	try {
 		if (signal?.aborted) {
 			await failAborted(turn);
@@ -167,6 +171,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			const after = cutoff >= 0 ? turn.messages.slice(cutoff + 1) : [];
 			const steer = cursorPendingUserText(after).trim();
 			if (!steer) {
+				void traceCursorTurn("resume");
 				for (const message of matched) resolvePark(message);
 				await resumeParked(turn);
 				return;
@@ -174,6 +179,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			const run = live?.run;
 			const images = cursorPromptImages(after.filter((message) => message.role === "user"));
 			const steered = images.length === 0 ? await planSteer(run, steer) : followUpSteer;
+			void traceCursorTurn("steer", { kind: steered.kind });
 			if (steered.kind === "keep") {
 				for (const message of matched) resolvePark(message);
 				await resumeParked(turn);
@@ -216,7 +222,9 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			&& continues(turn.messages, active.seen);
 		if (!continuation) {
 			await dispose();
+			void traceCursorTurn("create-start");
 			live = await createLive(turn.apiKey, selection, specs.length > 0, key, system);
+			void traceCursorTurn("create-end");
 		}
 		const agent = live;
 		if (!agent) return;
@@ -236,11 +244,13 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const current = openSink(turn);
 		watch(signal);
 		modelCalls = [];
+		void traceCursorTurn("send-start");
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
 			onDelta: ({ update }) => applyUpdate(update, turn),
 			...(specs.length > 0 ? { local: { customTools: customTools(specs, signal) } } : {}),
 		}));
+		void traceCursorTurn("send-end");
 		agent.run = sent;
 		agent.seen = remember(turn.messages);
 		if (signal?.aborted) {
@@ -271,12 +281,14 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
 					const retryId = context.toolCallId;
 					if ((!sink || sink.closed) && (retryId === undefined || !parks.has(retryId))) {
+						void traceCursorTurn("execute", { name: spec.name, late: true });
 						resolve({
 							content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
 							isError: true,
 						});
 						return;
 					}
+					void traceCursorTurn("execute", { name: spec.name, late: false });
 					const id = context.toolCallId ?? randomUUID();
 					const previous = parks.get(id);
 					if (previous && settle(previous)) previous.reject(new Error("Cursor tool call was replaced."));
@@ -429,7 +441,11 @@ function flushParks(): void {
 	if (!current || current.closed) return;
 	const fresh = freshParks();
 	if (fresh.length === 0) return;
-	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length < expectedToolCount) return;
+	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length < expectedToolCount) {
+		void traceCursorTurn("flush-held", { fresh: fresh.length, expected: expectedToolCount });
+		return;
+	}
+	void traceCursorTurn("flush", { fresh: fresh.length });
 	clearFlushTimer();
 	expectedToolCount = undefined;
 	// The Pi stream closes on toolUse while wait() stays open. The next provider call resolves these parks.
@@ -459,6 +475,7 @@ function flushParks(): void {
 	}
 	current.partial.stopReason = "toolUse";
 	closeSink(current);
+	void traceCursorTurn("close", { reason: "toolUse" });
 	current.stream.push({ type: "done", reason: "toolUse", message: current.partial });
 }
 
@@ -563,6 +580,10 @@ function watch(signal: AbortSignal | undefined): void {
 }
 
 function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
+	void traceCursorTurn(DELTA_TYPES.has(update.type) ? "delta" : "update", {
+		type: update.type,
+		...(update.type === "tool-requests-listed" ? { callCount: update.callCount } : {}),
+	});
 	void turn.options?.onProviderStreamEvent?.(update, turn.model);
 	if (update.type === "model-call-completed") {
 		modelCalls.push(update.usage);
@@ -600,7 +621,9 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 function startDrive(run: Run, token: number, turn: CursorTurn): void {
 	void (async () => {
 		try {
+			void traceCursorTurn("wait-start");
 			const result = await withMutedSdkOutput(() => run.wait());
+			void traceCursorTurn("wait-end", { status: result.status });
 			if (token !== driveToken) return;
 			const current = sink;
 			if (result.status !== "finished") {
@@ -636,6 +659,7 @@ function startDrive(run: Run, token: number, turn: CursorTurn): void {
 			current.blocks.close();
 			current.partial.stopReason = "stop";
 			closeSink(current);
+			void traceCursorTurn("close", { reason: "stop" });
 			unwatch?.();
 			unwatch = undefined;
 			current.stream.push({ type: "done", reason: "stop", message: current.partial });
@@ -717,6 +741,7 @@ async function failAborted(turn: CursorTurn): Promise<void> {
 	if (!turn.partial.stopReason || turn.partial.stopReason === "stop") {
 		turn.partial.stopReason = "aborted";
 		turn.partial.errorMessage = ABORTED;
+		void traceCursorTurn("close", { reason: "aborted" });
 		turn.stream.push({ type: "error", reason: "aborted", error: turn.partial });
 	}
 }
@@ -729,6 +754,7 @@ function fail(turn: CursorTurn, message: string): void {
 	}
 	turn.partial.stopReason = "error";
 	turn.partial.errorMessage = message;
+	void traceCursorTurn("close", { reason: "error" });
 	turn.stream.push({ type: "error", reason: "error", error: turn.partial });
 }
 
@@ -737,6 +763,7 @@ function finishAborted(current: Sink): void {
 	current.partial.stopReason = "aborted";
 	current.partial.errorMessage = ABORTED;
 	closeSink(current);
+	void traceCursorTurn("close", { reason: "aborted" });
 	current.stream.push({ type: "error", reason: "aborted", error: current.partial });
 }
 
@@ -745,6 +772,7 @@ function finishError(current: Sink, message: string): void {
 	current.partial.stopReason = "error";
 	current.partial.errorMessage = message;
 	closeSink(current);
+	void traceCursorTurn("close", { reason: "error" });
 	current.stream.push({ type: "error", reason: "error", error: current.partial });
 }
 

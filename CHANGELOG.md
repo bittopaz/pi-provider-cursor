@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Setting `PI_CURSOR_TURN_TRACE` to any value but `0`, `false`, `no`, or `off` appends a JSON line per turn milestone to `PI_CURSOR_TURN_TRACE_FILE`, defaulting to `/tmp/pi-cursor-turn-trace.jsonl` (the same name under the Windows temp directory). Each line has `elapsedMs` from the stream open and `sinceMs` from the previous line, so a long `durationMs` can be split into the wait before the first Cursor event and the span of a text or thinking burst. Delta text stays out of the log. A failed write is swallowed.
+
 ### Fixed
 
 - Fixed a step staying open when Cursor announces more tool calls than it parks. The quiet gap delivers the calls that arrived, and a new call after that step settles as an error.

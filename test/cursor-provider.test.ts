@@ -1,4 +1,7 @@
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withMutedSdkOutput } from "../src/cursor-output.js";
@@ -1335,5 +1338,34 @@ describe("streamCursor", () => {
 		]), { apiKey: "test-key", signal: controller.signal }).result();
 		expect(stopped.stopReason).toBe("aborted");
 		expect(JSON.stringify(stopped.content)).not.toContain("should-not-continue");
+	});
+
+	it("writes a turn trace while PI_CURSOR_TURN_TRACE is set", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "cursor-turn-trace-live-"));
+		const file = join(dir, "trace.jsonl");
+		process.env.PI_CURSOR_TURN_TRACE = "1";
+		process.env.PI_CURSOR_TURN_TRACE_FILE = file;
+		try {
+			const send = vi.fn(async (_text: string, options: { onDelta?: (event: { update: { type: string; text?: string } }) => void }) => {
+				options.onDelta?.({ update: { type: "thinking-delta", text: "a" } });
+				options.onDelta?.({ update: { type: "thinking-delta", text: "b" } });
+				return {
+					wait: async () => ({ status: "finished" as const, result: "ok" }),
+					cancel: async () => undefined,
+				};
+			});
+			finishedAgent(send);
+			const message = await streamCursor(model, transcript([
+				{ role: "user", content: "hello", timestamp: 1 },
+			]), { apiKey: "test-key" }).result();
+			expect(message.stopReason).toBe("stop");
+			const written = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; phase?: string; count?: number });
+			expect(written.map((line) => line.event)).toEqual(expect.arrayContaining(["open", "send-start", "send-end", "wait-start", "wait-end", "close"]));
+			expect(written.find((line) => line.event === "delta" && line.phase === "end")).toMatchObject({ count: 2 });
+		} finally {
+			delete process.env.PI_CURSOR_TURN_TRACE;
+			delete process.env.PI_CURSOR_TURN_TRACE_FILE;
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
