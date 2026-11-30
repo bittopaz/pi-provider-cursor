@@ -94,6 +94,8 @@ export function cursorPendingUserText(messages: readonly Message[]): string {
 
 export function buildCursorPrompt(messages: readonly Message[]): string {
 	const parts: string[] = [];
+	const system = getCurrentSystemPrompt(messages).trim();
+	if (system) parts.push(system);
 	for (const message of messages) {
 		if (message.role === "system") continue;
 		const text = messageText(message).trim();

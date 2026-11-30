@@ -28,7 +28,7 @@ Preconditions:
 ## Gotchas
 
 - With a saved catalog, `grok-4.6` publishes thinking and has no `off` level. `--thinking off` is clamped upward to `low`. The fallback list, which is only `grok-4.6` with thinking `no`, keeps thinking off.
-- The harness system prompt is two sentences. A pass does not prove those sentences reached the model. [Deliver the system prompt](./system-prompt.md) is that check.
+- The harness system prompt is two sentences. A pass does not prove the default coding-assistant prompt.
 - The drive passes `--thinking off`, which a saved catalog clamps upward to `low`, and the request also sends `fast=false` when the catalog lists that value. This feature proves the reply text only; [Set a thinking level](./thinking.md) and [Keep fast off](./fast.md) cover those parameters.
 - The drive passes `--no-tools`, while the user POV commands run with the default tool set. Tools change the request shape: the provider forwards every active tool to Cursor. [Call a Pi tool through Cursor](./tool.md) covers that path.
 - `stopReason` `error`, empty text, or `agent_settled` `aborted` true fails the feature even if some text was streamed.

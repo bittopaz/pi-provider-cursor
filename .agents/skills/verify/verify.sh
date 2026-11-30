@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated Pi print-mode harness for the cursor provider extension.
-# Usage: verify.sh <prepare|doctor|models|reply|system-prompt|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>
+# Usage: verify.sh <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>
 # Set VERIFY_RUN_ID to share one run across subcommands.
 set -euo pipefail
 umask 077
@@ -32,7 +32,7 @@ PI_COMMON=(
 )
 
 usage() {
-  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|system-prompt|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>" >&2
+  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|thinking|fast|tool|toolext|continue|usage|sidereq|cleanup>" >&2
   exit 2
 }
 
@@ -423,63 +423,6 @@ reply() {
   assert_reply "$out" "grok-4.6" "pong" | tee -a "$EVIDENCE_DIR/reply/meta.txt"
 }
 
-system_prompt() {
-  load_env
-  doctor >/dev/null
-  local prompt="The standing instruction token is river-otter."
-  local -a args=()
-  local replace_next=0
-  local arg
-  for arg in "${PI_COMMON[@]}"; do
-    if [[ $replace_next -eq 1 ]]; then
-      args+=("$prompt")
-      replace_next=0
-      continue
-    fi
-    args+=("$arg")
-    if [[ "$arg" == "--system-prompt" ]]; then
-      replace_next=1
-    fi
-  done
-  local out="$EVIDENCE_DIR/system-prompt/events.jsonl"
-  local err="$EVIDENCE_DIR/system-prompt/stderr.txt"
-  local status=0
-  run_pi "$out" "$err" \
-    pi "${args[@]}" --no-tools --model cursor/grok-4.6 --thinking off -p -- \
-    "Reply with the standing instruction token and nothing else." || status=$?
-  echo "exit=$status" | tee "$EVIDENCE_DIR/system-prompt/meta.txt"
-  if [[ "$status" -ne 0 ]]; then
-    echo "pi exit $status" >&2
-    cat "$err" >&2
-    exit "$status"
-  fi
-  python3 - "$out" <<'PY' | tee -a "$EVIDENCE_DIR/system-prompt/meta.txt"
-import json, sys
-rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
-def user_text(message):
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    parts = []
-    for block in content or []:
-        if isinstance(block, dict) and block.get("type") == "text":
-            parts.append(block.get("text", ""))
-    return "".join(parts)
-
-users = [
-    user_text(row.get("message") or {})
-    for row in rows
-    if row.get("type") == "message_end" and (row.get("message") or {}).get("role") == "user"
-]
-if not users:
-    raise SystemExit("no user message")
-if any("river-otter" in text.lower() for text in users):
-    raise SystemExit(f"user message contains the instruction token: {users!r}")
-print("user-has-token=false")
-PY
-  assert_reply "$out" "grok-4.6" "river-otter" | tee -a "$EVIDENCE_DIR/system-prompt/meta.txt"
-}
-
 thinking() {
   load_env
   doctor >/dev/null
@@ -764,7 +707,6 @@ case "$cmd" in
   doctor) doctor ;;
   models) models ;;
   reply) reply ;;
-  system-prompt) system_prompt ;;
   thinking) thinking ;;
   fast) fast ;;
   tool) tool ;;

@@ -11,7 +11,6 @@ vi.mock("@cursor/sdk", () => ({
 	Agent: { create: sdk.create },
 	Cursor: { models: { list: vi.fn() } },
 	emptyFs: () => ({ kind: "empty-fs" }),
-	tempFs: (files?: Record<string, string>) => ({ kind: "temp-fs", files }),
 	JsonlLocalAgentStore: class {
 		rootDir: string;
 		constructor(rootDir: string) {
