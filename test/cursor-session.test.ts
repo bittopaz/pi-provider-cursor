@@ -970,6 +970,55 @@ describe("streamCursor", () => {
 		expect(JSON.stringify(stopped.content)).not.toContain("should-not-continue");
 	});
 
+	it("keeps each completed thinking segment as its own block", async () => {
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; thinkingDurationMs?: number } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "thinking-delta", text: "It did not mention Cursor project rules." } });
+			options.onDelta?.({ update: { type: "thinking-completed", thinkingDurationMs: 12 } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "The user wants to understand." } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "why that sentence", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([
+			{ type: "thinking", thinking: "It did not mention Cursor project rules." },
+			{ type: "thinking", thinking: "The user wants to understand." },
+			{ type: "text", text: "done" },
+		]);
+	});
+
+	it("appends thinking deltas that arrive before the segment completes", async () => {
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "thinking-delta", text: "It did not mention Cursor project rules." } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: " The next clause stays in this segment." } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "why that sentence", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.content).toEqual([
+			{ type: "thinking", thinking: "It did not mention Cursor project rules. The next clause stays in this segment." },
+			{ type: "text", text: "done" },
+		]);
+	});
+
 	it("writes a turn trace while PI_CURSOR_TURN_TRACE is set", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "cursor-turn-trace-live-"));
 		const file = join(dir, "trace.jsonl");
