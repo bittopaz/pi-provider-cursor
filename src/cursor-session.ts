@@ -178,18 +178,19 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			}
 			const run = live?.run;
 			const images = cursorPromptImages(after.filter((message) => message.role === "user"));
+			// The run accepts steer only after its tool promise settles. Waiting first deadlocks.
+			driveToken += 1;
+			for (const message of matched) resolvePark(message);
 			const steered = images.length === 0 ? await planSteer(run, steer) : followUpSteer;
 			void traceCursorTurn("steer", { kind: steered.kind });
 			if (steered.kind === "keep") {
-				for (const message of matched) resolvePark(message);
 				await resumeParked(turn);
+				if (run) startDrive(run, driveToken, turn);
 				return;
 			}
 			if (steered.kind === "switch") {
-				driveToken += 1;
 				held.text = "";
 				held.thinking = "";
-				for (const message of matched) resolvePark(message);
 				if (live) live.run = steered.run;
 				await resumeParked(turn);
 				startDrive(steered.run, driveToken, turn);
@@ -197,10 +198,8 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			}
 			// send() throws while this run is active. Cancel it and keep the agent,
 			// so the follow-up is only the new user text.
-			driveToken += 1;
 			held.text = "";
 			held.thinking = "";
-			for (const message of matched) resolvePark(message);
 			await run?.cancel().catch(() => undefined);
 			const parked = live;
 			if (parked && parked.run === run) parked.run = undefined;

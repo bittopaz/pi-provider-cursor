@@ -1018,6 +1018,71 @@ describe("streamCursor", () => {
 		expect(steer).toHaveBeenCalledWith("stop and answer briefly");
 	});
 
+	it("finishes a steered turn when steer waits for the parked tool", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let toolResult: Promise<unknown> | undefined;
+		const steer = vi.fn(async () => {
+			await toolResult;
+			return "complete_delivered" as const;
+		});
+		const send = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			toolResult = execute({ path: "README.org" }, { toolCallId: "call-steer" });
+			return {
+				wait: () => toolResult?.then(
+					() => ({ status: "finished" as const, result: "kept the run" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+				steer,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const outcome = await Promise.race([
+			streamCursor(model, transcript([
+				{ role: "user", content: "read the notes", timestamp: 1 },
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "call-steer", name: "read", arguments: { path: "README.org" } }],
+					api: "cursor-sdk",
+					provider: "cursor",
+					model: model.id,
+					usage: called.usage,
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "call-steer",
+					toolName: "read",
+					content: [{ type: "text", text: "notes body" }],
+					isError: false,
+					timestamp: 3,
+				},
+				{ role: "user", content: "stop and answer briefly", timestamp: 4 },
+			]), { apiKey: "test-key" }).result().then((message) => ({ kind: "done" as const, message })),
+			new Promise<{ kind: "hung" }>((resolve) => setTimeout(() => resolve({ kind: "hung" }), 500)),
+		]);
+
+		expect(outcome.kind).toBe("done");
+		if (outcome.kind !== "done") return;
+		expect(outcome.message.stopReason).toBe("stop");
+		expect(outcome.message.errorMessage).toBeUndefined();
+		expect(outcome.message.content).toEqual([{ type: "text", text: "kept the run" }]);
+		expect(steer).toHaveBeenCalledWith("stop and answer briefly");
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+
 	it("continues from a tool result when that tool call is requested again", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let execute: ((args: { path: string }, context: { toolCallId: string }) => Promise<unknown>) | undefined;
