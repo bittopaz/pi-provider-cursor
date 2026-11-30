@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The README is a short guide to installing the provider and reading its limits, because the page repeated the implementation contract.
+
 ## [0.0.4] - 2026-11-30
 
 ### Added
@@ -56,8 +60,8 @@
 
 ### New Features
 
-- **Cursor provider**: lists models from the account catalog, keeps one local agent for the session, and streams its replies. See [Install](README.md#install) and [Agent behavior](README.md#agent-behavior).
-- **Tools, thinking, and fast**: Pi's active tools are forwarded to the model, thinking levels map onto each model's reasoning parameter, and requests send `fast=false` when the catalog lists it. See [Tools](README.md#tools) and [Models, thinking, and fast](README.md#models-thinking-and-fast).
+- **Cursor provider**: lists models from the account catalog, keeps one local agent for the session, and streams its replies. See [Install](README.md#install) and [What a session does](README.md#what-a-session-does).
+- **Tools, thinking, and fast**: Pi's active tools are forwarded to the model, thinking levels map onto each model's reasoning parameter, and requests send `fast=false` when the catalog lists it. See [What a session does](README.md#what-a-session-does) and [Models](README.md#models).
 - **Side requests**: extensions can run one-off completions outside the chat stream. See [Side requests](README.md#side-requests).
 
 ### Added

@@ -1,8 +1,6 @@
 # pi-provider-cursor
 
-This project is a fork of [pi-cursor-sdk](https://github.com/fitchmultz/pi-cursor-sdk), renamed to pi-provider-cursor.
-
-Pi provider for Cursor models. It lists models from `Cursor.models.list`, keeps one local Cursor agent for the session and streams its replies, forwards Pi's active tools to the model, and maps Pi thinking levels onto each model's reasoning parameter.
+This package is a [Pi](https://github.com/earendil-works/pi) provider for the models on your Cursor account. It lists those models, keeps one local Cursor agent for the session, and streams that agent's replies.
 
 ## Install
 
@@ -10,52 +8,69 @@ Pi provider for Cursor models. It lists models from `Cursor.models.list`, keeps 
 pi install git:github.com/bittopaz/pi-provider-cursor
 ```
 
-For a one-off run, `pi -e git:github.com/bittopaz/pi-provider-cursor` loads it without installing. Append `@v0.0.1` or another ref to pin a release. To work on a checkout, run `pi -e .` from the repo root.
+For one run, load it without installing.
 
-Set `CURSOR_API_KEY`, or run `/login` and choose Cursor. Then select a `cursor/` model:
+```sh
+pi -e git:github.com/bittopaz/pi-provider-cursor
+```
+
+Append `@v0.0.4` to that address to pin this release. In a checkout of this repo, run `pi -e .`.
+
+## Choose a model
+
+Set `CURSOR_API_KEY`, or run `/login` in Pi and choose Cursor.
 
 ```sh
 pi --model cursor/grok-4.6
 ```
 
-## Agent behavior
+The id after `cursor/` comes from your account's catalog. With no API key, or with nothing saved, the only model is `grok-4.6`. When a list is saved, Pi uses it if the network is off or the list call fails.
 
-One local Cursor agent stays up for the Pi session. The first turn sends the Pi transcript. Later turns send only the new user text. A new agent, after a shutdown or a failed run, replays the transcript with each past tool call written as "The read tool already ran with ...". Thinking text from earlier turns is left out of the replay. The agent's files are deleted when the agent is disposed, including session shutdown.
+## What a session does
 
-## Isolation
+The agent sees an empty file tree. Your workspace, your Cursor rules, and your Cursor plugins stay out. Pi passes every active tool, including extension tools such as `agent`. Each call runs in Pi, and the result goes back to the model. With no active tools, the agent receives none. Escape rejects a waiting tool call and cancels the run.
 
-`Agent.create` sets `local.fs` to an empty in-memory tree and `local.settingSources` to `[]`, so the model does not receive the host workspace, Cursor rules, or Cursor plugins.
+The same agent stays across turns that only append. The first turn sends the transcript. Later turns send only the new user text. A shorter transcript, or one whose earlier turns differ, replaces that agent and sends the transcript again. That agent writes each past tool call as "The read tool already ran with ...". It leaves thinking text out.
 
-## Tools
+Images go on the model request and stay out of the transcript text.
 
-When Pi has any active tools, the agent is created with `tools: ["mcp"]` and every active Pi tool is passed on `send` as `local.customTools`, extension tools such as `agent` included. The model calls them through Cursor's MCP meta-tool. Pi runs the tool, and the result goes back through that call. Escape rejects the call and cancels the run. With no active tools, `tools` stays `[]`.
+## Models
 
-## Models, thinking, and fast
+Cursor does not report a context window, so this package publishes one. Output is 16,384 tokens. An id missing from the table is 128,000 tokens.
 
-`Cursor.models.list` fills the model list. Pi checks your saved models before that call is allowed, so the last successful list for the same API key is used at startup. If the call fails, or there is no API key, the list is the single model `grok-4.6`.
+| Context tokens | Model ids |
+| --- | --- |
+| 200,000 | `composer-2.5`, `default`, `glm-5.2` |
+| 256,000 | `grok-4.5`, `grok-4.6` |
+| 262,144 | `kimi-k2.7-code` |
+| 500,000 | `grok-4.7` |
+| 1,000,000 | `glm-5p3`, `glm-5p3-flash` |
+| 1,048,576 | `deepseek-v41-flash-1017`, `kimi-k3` |
 
-The SDK does not report a context window. Published windows are 200000 for `composer-2.5`, `default`, and `glm-5.2`, 256000 for `grok-4.5` and `grok-4.6`, 262144 for `kimi-k2.7-code`, 500000 for `grok-4.7`, 1000000 for `glm-5p3` and `glm-5p3-flash`, and 1048576 for `deepseek-v41-flash-1017` and `kimi-k3`. An id without one of those windows stays at 128000. Output stays 16384.
+When the catalog has a `context` value equal to that window, the request sends it.
 
-Every model accepts images. Image parts are sent on the SDK message and left out of the transcript text.
+If the catalog lists `reasoning`, `reasoning_effort`, `effort`, or `thinking`, the thinking picker uses that parameter's values. Off sends the first of `off`, `none`, and `false` that the catalog lists. A model with none of those parameters has thinking off.
 
-A model whose catalog lists a reasoning or effort parameter accepts a Pi thinking level. The picker shows the levels that catalog lists, and the selected level is sent as that parameter. Models without one stay reasoning off. When the catalog lists a `fast` value of `false`, every request sends `fast=false`, at every thinking level, so the catalog default never applies. When the catalog lists a context value equal to the published window, that value is sent.
+When the catalog lists `fast` as `false`, every request sends `fast=false`, at every thinking level.
 
 ## Side requests
 
-Extensions can run a one-off Cursor completion outside the chat stream through the `pi-provider-cursor/side-request` export:
+An extension can run one completion outside the chat.
 
 ```ts
 import { completeCursorSideRequest } from "pi-provider-cursor/side-request";
 
 const result = await completeCursorSideRequest({
-  model: { id: "grok-4.6" },
-  prompt: "Name this session in five words.",
+	model: { id: "grok-4.6" },
+	prompt: "Name this session in five words.",
 });
 ```
 
-The call resolves with `{ text, stopReason }`, or with `{ stopReason: "error", errorMessage }` instead of throwing: a missing API key is an error result, not an exception. Each call uses a temporary agent store that is deleted when the call settles. Session naming is the known consumer. A custom `systemPrompt` works only on Cursor accounts with that entitlement; other accounts get an error result.
+You get `{ text, stopReason }`. A failure returns `{ stopReason: "error", errorMessage }` and does not throw, including a missing API key. `systemPrompt` works only on accounts with that entitlement.
 
 ## Develop
+
+On Node 24, use 24.22.3 or newer. Node 26 and later need 26.13.1 or newer. Node 25 is outside the supported range. With [mise](https://mise.jdx.dev), `mise install` installs the pinned Node.
 
 ```sh
 npm test
@@ -63,12 +78,6 @@ npm run typecheck
 npm run build
 ```
 
-Node 24.22.3 or newer on the 24 line, or Node 26.13.1 or newer. The Cursor SDK dependency is `@cursor/sdk` 1.5.0.
+Commit a non-empty `## [Unreleased]` section in `CHANGELOG.md` first. Match the sections already in that file. Run `mise run release 0.0.5` with the version you are shipping. The task dates that entry, bumps the version, runs the checks, tags, and pushes `main` and the tag. The tag push creates the GitHub Release.
 
-With [mise](https://mise.jdx.dev), `mise install` provides the pinned Node. A release is one command:
-
-```sh
-mise run release 0.0.1
-```
-
-Write the `## [Unreleased]` entry in `CHANGELOG.md` first, in Pi's sections (`New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`) with one change per bullet. The task refuses when that entry is empty. It bumps `package.json`, dates the entry, runs the checks, commits `Release v…`, tags, opens a fresh `## [Unreleased]` section, and pushes `main` and the tag. The tag push triggers the release workflow, which reruns the checks on the tag, smokes the tag the way pi installs it, and creates the GitHub Release from the CHANGELOG entry.
+This package is a renamed fork of [pi-cursor-sdk](https://github.com/fitchmultz/pi-cursor-sdk).
