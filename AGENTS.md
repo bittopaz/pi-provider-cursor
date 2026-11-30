@@ -20,7 +20,7 @@ This package is a Pi extension. It registers the `cursor` provider, lists models
 - When the catalog lists a `fast` value of `false`, every request sends that value, at every thinking level.
 - When the catalog lists a `context` value equal to the published window, send that value on `Agent.create` and `agent.send`.
 - Publish the context windows that `CONTEXT_WINDOWS` in `src/cursor-models.ts` lists. An unknown id stays at 128000. Output stays 16384. Every model accepts images. Image parts go on the SDK message and stay out of the transcript text.
-- Omit thinking text when the transcript is sent again.
+- Omit thinking text when the transcript is sent again. A `thinking-completed` update ends the open thinking block. The next `thinking-delta` starts another block, so a later segment is not appended to the earlier text.
 - Keep the session's `JsonlLocalAgentStore` in a temporary directory and delete that directory after the agent is disposed.
 
 ## Changelog

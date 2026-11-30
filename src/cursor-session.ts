@@ -110,7 +110,38 @@ type SplitEdit = {
 };
 
 const splitEdits = new Map<string, SplitEdit>();
-const held = { text: "", thinking: "" };
+const held = { text: "", thinking: [] as string[], thinkingOpen: false };
+
+function clearHeldThinking(): void {
+	held.thinking = [];
+	held.thinkingOpen = false;
+}
+
+function holdThinking(text: string): void {
+	if (!held.thinkingOpen) {
+		held.thinking.push("");
+		held.thinkingOpen = true;
+	}
+	const index = held.thinking.length - 1;
+	held.thinking[index] = `${held.thinking[index] ?? ""}${text}`;
+}
+
+function finishHeldThinking(): void {
+	held.thinkingOpen = false;
+}
+
+function flushHeldThinking(blocks: OpenBlocks): void {
+	const parts = held.thinking;
+	const open = held.thinkingOpen;
+	clearHeldThinking();
+	for (let index = 0; index < parts.length; index++) {
+		const part = parts[index];
+		if (!part) continue;
+		blocks.appendThinking(part);
+		const unfinished = open && index === parts.length - 1;
+		if (!unfinished) blocks.endThinking();
+	}
+}
 
 export function setCursorToolSource(source: () => CursorToolSpec[]): void {
 	toolSource = source;
@@ -188,7 +219,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			}
 			if (steered.kind === "switch") {
 				held.text = "";
-				held.thinking = "";
+				clearHeldThinking();
 				if (live) live.run = steered.run;
 				await resumeParked(turn);
 				startDrive(steered.run, driveToken, turn);
@@ -197,7 +228,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			// send() throws while this run is active. Cancel it and keep the agent,
 			// so the follow-up is only the new user text.
 			held.text = "";
-			held.thinking = "";
+			clearHeldThinking();
 			await run?.cancel().catch(() => undefined);
 			const parked = live;
 			if (parked && parked.run === run) parked.run = undefined;
@@ -543,10 +574,7 @@ function openSink(turn: CursorTurn): Sink {
 		sawText: false,
 	};
 	sink = current;
-	if (held.thinking) {
-		current.blocks.appendThinking(held.thinking);
-		held.thinking = "";
-	}
+	flushHeldThinking(current.blocks);
 	if (held.text) {
 		current.blocks.appendText(held.text);
 		current.sawText = true;
@@ -608,10 +636,19 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		if (!update.text) return;
 		const current = sink;
 		if (!current || current.closed) {
-			held.thinking += update.text;
+			holdThinking(update.text);
 			return;
 		}
 		current.blocks.appendThinking(update.text);
+		return;
+	}
+	if (update.type === "thinking-completed") {
+		const current = sink;
+		if (!current || current.closed) {
+			finishHeldThinking();
+			return;
+		}
+		current.blocks.endThinking();
 	}
 }
 
@@ -704,7 +741,7 @@ async function dispose(): Promise<void> {
 	const current = live;
 	live = undefined;
 	held.text = "";
-	held.thinking = "";
+	clearHeldThinking();
 	modelCalls = [];
 	chargedCentsApplied = 0;
 	driveToken += 1;
@@ -887,6 +924,10 @@ class OpenBlocks {
 		if (block?.type !== "thinking") return;
 		block.thinking += delta;
 		this.stream.push({ type: "thinking_delta", contentIndex: this.partial.content.length - 1, delta, partial: this.partial });
+	}
+
+	endThinking(): void {
+		this.closeThinking();
 	}
 
 	close(): void {
