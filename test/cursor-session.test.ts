@@ -989,9 +989,11 @@ describe("streamCursor", () => {
 				{ role: "user", content: "hello", timestamp: 1 },
 			]), { apiKey: "test-key" }).result();
 			expect(message.stopReason).toBe("stop");
-			const written = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; phase?: string; count?: number });
-			expect(written.map((line) => line.event)).toEqual(expect.arrayContaining(["open", "send-start", "send-end", "wait-start", "wait-end", "close"]));
-			expect(written.find((line) => line.event === "delta" && line.phase === "end")).toMatchObject({ count: 2 });
+			await vi.waitFor(async () => {
+				const written = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { event: string; phase?: string; count?: number });
+				expect(written.map((line) => line.event)).toEqual(expect.arrayContaining(["open", "send-start", "send-end", "wait-start", "wait-end", "close"]));
+				expect(written.find((line) => line.event === "delta" && line.phase === "end")).toMatchObject({ count: 2 });
+			});
 		} finally {
 			delete process.env.PI_CURSOR_TURN_TRACE;
 			delete process.env.PI_CURSOR_TURN_TRACE_FILE;

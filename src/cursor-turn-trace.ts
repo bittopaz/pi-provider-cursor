@@ -32,6 +32,7 @@ interface Burst {
 let openedAt = 0;
 let lastEmit = 0;
 let burst: Burst | undefined;
+let pendingAppend: Promise<void> = Promise.resolve();
 
 function writeLine(
 	event: string,
@@ -47,7 +48,10 @@ function writeLine(
 		...fields,
 	})}\n`;
 	lastEmit = now;
-	return appendFile(cursorTurnTraceFile(env), line, "utf8").catch(() => undefined);
+	const file = cursorTurnTraceFile(env);
+	const append = pendingAppend.then(() => appendFile(file, line, "utf8").catch(() => undefined));
+	pendingAppend = append;
+	return append;
 }
 
 function endBurst(env: Record<string, string | undefined>): Promise<void> | undefined {

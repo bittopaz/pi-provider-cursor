@@ -1,7 +1,23 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		appendFile: async (
+			path: Parameters<typeof actual.appendFile>[0],
+			data: Parameters<typeof actual.appendFile>[1],
+			options?: Parameters<typeof actual.appendFile>[2],
+		) => {
+			if (String(data).includes('"phase":"end"')) await new Promise((resolve) => setTimeout(resolve, 50));
+			return actual.appendFile(path, data, options);
+		},
+	};
+});
+
 import { cursorTurnTraceEnabled, cursorTurnTraceFile, traceCursorTurn } from "../src/cursor-turn-trace.js";
 
 type Env = Record<string, string | undefined>;

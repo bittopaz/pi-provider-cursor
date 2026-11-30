@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Fixed turn-trace lines appending out of order. A burst-end line and the next milestone started together, and the later append could finish first. Appends to the trace file now run one at a time.
 - Fixed a step staying open when Cursor announces more tool calls than it parks. The quiet gap delivers the calls that arrived, and a new call after that step settles as an error.
 - Fixed an `edit` of more than one file failing with `Could not find edits[N]`. Each hunk names its own file, because every hunk was applied to the top-level path.
 - Fixed an assistant sentence that split around a tool result. The toolUse message keeps the whole sentence, because Cursor starts the tool calls before the sentence finishes.
