@@ -5,6 +5,7 @@
 ### Changed
 
 - The README is a short guide to installing the provider and reading its limits, because the page repeated the implementation contract.
+- The agent contract is grouped by the behavior it constrains, and it states the 11000-byte tool-result limit, the `file_path` translation, usage totals, and side-request results, because those rules were buried or missing.
 
 ## [0.0.4] - 2026-11-30
 
