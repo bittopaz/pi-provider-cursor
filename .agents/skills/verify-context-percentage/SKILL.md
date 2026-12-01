@@ -46,7 +46,7 @@ The generator is seeded with `20261201`. It builds the fixed shapes in `boundari
 
 ## Coverage
 
-Sync commit: `2a8132c5473a98f0d670639e4a7ae8e9e2315b1a`
+Sync commit: `66f6b8f88f9b38f89156dea85b66bd56e69ec44d`
 
 | Check | Code |
 | --- | --- |
