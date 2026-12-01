@@ -90,7 +90,9 @@ Mute stderr, console, and plain stdout while an SDK call runs. Stdout that conta
 
 ## Changelog
 
-Under each version heading in `CHANGELOG.md`, include only the sections that have entries, in this order: `New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`. A New Features bullet starts with a bold title, states the user-visible outcome, and links to the doc when one exists. Every other bullet is one change. State the behavior first and the reason second. A Fixed bullet starts with `Fixed`.
+Record a feature, a behavior change, or a fix in `CHANGELOG.md` only when a person using the provider can observe it. Leave out work that only a maintainer sees. A README edit, a verification skill, and a change to this file are examples.
+
+Under each version heading, include only the sections that have entries, in this order: `New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`. A New Features bullet starts with a bold title, states the user-visible outcome, and links to the doc when one exists. Every other bullet is one change. State the behavior first and the reason second. A Fixed bullet starts with `Fixed`.
 
 ## Checks
 

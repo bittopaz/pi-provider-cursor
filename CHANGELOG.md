@@ -2,11 +2,6 @@
 
 ## [Unreleased]
 
-### Changed
-
-- The README is a short guide to installing the provider and reading its limits, because the page repeated the implementation contract.
-- The agent contract is grouped by the behavior it constrains, and it states the 11000-byte tool-result limit, the `file_path` translation, usage totals, and side-request results, because those rules were buried or missing.
-
 ## [0.0.4] - 2026-11-30
 
 ### Added
@@ -52,10 +47,6 @@
 ### Added
 
 - Third-party models report an estimated per-turn cost. Kimi, GLM, and DeepSeek models are priced at the API list prices Cursor publishes for third-party models, instead of falling back to $0.
-
-### Changed
-
-- `mise run release` dates the Unreleased entry and tags after the local checks. The tag triggers a workflow that reruns the checks on the tag, installs the tag the way Pi installs the package, and creates the GitHub Release.
 
 ## [0.0.1] - 2026-11-28
 
