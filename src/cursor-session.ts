@@ -60,6 +60,7 @@ type Park = {
 	emitted: boolean;
 	settled: boolean;
 	clear: () => void;
+	promise: Promise<SDKCustomToolResult>;
 	resolve: (result: SDKCustomToolResult) => void;
 	reject: (error: Error) => void;
 };
@@ -306,42 +307,53 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 			description: spec.description,
 			...(spec.inputSchema ? { inputSchema: spec.inputSchema } : {}),
 			execute: (args, context) => {
-				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
-					const retryId = context.toolCallId;
-					if ((!sink || sink.closed) && (retryId === undefined || !parks.has(retryId))) {
-						void traceCursorTurn("execute", { name: spec.name, late: true });
-						resolve({
-							content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
-							isError: true,
-						});
-						return;
+				const namedId = context.toolCallId ? context.toolCallId : undefined;
+				if (namedId) {
+					const existing = parks.get(namedId);
+					if (existing) {
+						void traceCursorTurn("execute", { name: spec.name, late: false });
+						scheduleFlush();
+						return existing.promise;
 					}
-					void traceCursorTurn("execute", { name: spec.name, late: false });
-					const id = context.toolCallId ?? randomUUID();
-					const previous = parks.get(id);
-					if (previous && settle(previous)) previous.reject(new Error("Cursor tool call was replaced."));
-					const park: Park = {
-						id,
-						name: spec.name,
-						args,
-						emitted: false,
-						settled: false,
-						clear: () => undefined,
-						resolve,
-						reject,
-					};
-					const onAbort = () => {
-						if (!settle(park)) return;
-						park.reject(new Error("Operation aborted"));
-						void live?.run?.cancel().catch(() => undefined);
-					};
-					park.clear = () => signal?.removeEventListener("abort", onAbort);
-					parks.set(id, park);
-					if (signal?.aborted) onAbort();
-					else signal?.addEventListener("abort", onAbort, { once: true });
-					scheduleFlush();
+				}
+				let resolveResult: (result: SDKCustomToolResult) => void = () => undefined;
+				let rejectResult: (error: Error) => void = () => undefined;
+				const promise = new Promise<SDKCustomToolResult>((resolve, reject) => {
+					resolveResult = resolve;
+					rejectResult = reject;
 				});
 				promise.catch(() => undefined);
+				if (!sink || sink.closed) {
+					void traceCursorTurn("execute", { name: spec.name, late: true });
+					resolveResult({
+						content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
+						isError: true,
+					});
+					return promise;
+				}
+				void traceCursorTurn("execute", { name: spec.name, late: false });
+				const id = namedId ?? randomUUID();
+				const park: Park = {
+					id,
+					name: spec.name,
+					args,
+					emitted: false,
+					settled: false,
+					clear: () => undefined,
+					promise,
+					resolve: resolveResult,
+					reject: rejectResult,
+				};
+				const onAbort = () => {
+					if (!settle(park)) return;
+					park.reject(new Error("Operation aborted"));
+					void live?.run?.cancel().catch(() => undefined);
+				};
+				park.clear = () => signal?.removeEventListener("abort", onAbort);
+				parks.set(id, park);
+				if (signal?.aborted) onAbort();
+				else signal?.addEventListener("abort", onAbort, { once: true });
+				scheduleFlush();
 				return promise;
 			},
 		};

@@ -4,7 +4,7 @@ This file is the contract for changes to this package. The package registers the
 
 ## SDK and isolation
 
-`@cursor/sdk` is 1.5.0. Read the installed types before changing `Agent.create`, `agent.send`, `tools`, or `Cursor.models.list`.
+`@cursor/sdk` is 1.5.3. Read the installed types before changing `Agent.create`, `agent.send`, `tools`, or `Cursor.models.list`.
 
 Use local agents only. `local.fs` is `emptyFs()`, so the host workspace stays unattached. `local.settingSources` is `[]`, so Cursor rules, plugins, and Cursor MCP config stay unloaded.
 

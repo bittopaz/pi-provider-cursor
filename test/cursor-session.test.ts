@@ -651,6 +651,8 @@ describe("streamCursor", () => {
 	it("continues from a tool result when that tool call is requested again", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let execute: ((args: { path: string }, context: { toolCallId: string }) => Promise<unknown>) | undefined;
+		let first: Promise<unknown> | undefined;
+		let rejected = false;
 		let finish: ((result: string) => void) | undefined;
 		const finished = new Promise<{ status: "finished"; result: string }>((resolve) => {
 			finish = (result) => resolve({ status: "finished", result });
@@ -658,7 +660,9 @@ describe("streamCursor", () => {
 		const arm = (pending: Promise<unknown>) => {
 			pending.then(
 				(result) => finish?.(`saw ${String(result)}`),
-				() => undefined,
+				() => {
+					rejected = true;
+				},
 			);
 		};
 		const send = vi.fn(async (_text: string, options: {
@@ -666,7 +670,8 @@ describe("streamCursor", () => {
 		}) => {
 			execute = options.local?.customTools?.read?.execute;
 			if (!execute) throw new Error("expected a read custom tool");
-			arm(execute({ path: "README.org" }, { toolCallId: "call-1" }));
+			first = execute({ path: "README.org" }, { toolCallId: "call-1" });
+			arm(first);
 			return {
 				wait: () => finished,
 				cancel: async () => undefined,
@@ -678,9 +683,18 @@ describe("streamCursor", () => {
 			{ role: "user", content: "read the notes", timestamp: 1 },
 		]), { apiKey: "test-key" }).result();
 		expect(called.stopReason).toBe("toolUse");
-		if (!execute) throw new Error("expected the read tool to be registered");
-		arm(execute({ path: "README.org" }, { toolCallId: "call-1" }));
+		expect(called.content.filter((block) => block.type === "toolCall")).toEqual([{
+			type: "toolCall",
+			id: "call-1",
+			name: "read",
+			arguments: { path: "README.org" },
+		}]);
+		if (!execute || !first) throw new Error("expected the read tool to be registered");
+		const second = execute({ path: "README.org" }, { toolCallId: "call-1" });
+		expect(second).toBe(first);
+		arm(second);
 		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(rejected).toBe(false);
 
 		const continued = await streamCursor(model, transcript([
 			{ role: "user", content: "read the notes", timestamp: 1 },

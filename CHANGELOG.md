@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a repeated delivery of a parked tool call rejecting that call. Cursor shares one result for the same tool call, so the parked call stays until its result arrives.
+
 ## [0.0.4] - 2026-11-30
 
 ### Added
