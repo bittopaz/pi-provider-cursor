@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cut a release. Local phase: bump, date the Unreleased CHANGELOG section,
-# check, commit "Release v…", tag, open the next Unreleased section, push
+# Cut a release. Local phase: check, bump, date the Unreleased CHANGELOG
+# section, commit "Release v…", tag, open the next Unreleased section, push
 # main and the tag. The tag push triggers the release workflow, which verifies
 # the exact tag and creates the GitHub Release; the script watches that run and
 # exits non-zero unless it goes green.
@@ -42,6 +42,11 @@ if ! awk '
 fi
 gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated" >&2; exit 1; }
 
+echo "== checks =="
+npm test
+npm run typecheck
+npm run build
+
 echo "== bump to $version =="
 npm version "$version" --no-git-tag-version
 date="$(date -u +%Y-%m-%d)"
@@ -50,11 +55,6 @@ awk -v heading="## [$version] - $date" '
 	{print}
 ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
 perl -i -pe "s/\@v\d+\.\d+\.\d+/\@v$version/" README.md
-
-echo "== checks =="
-npm test
-npm run typecheck
-npm run build
 
 git add package.json package-lock.json CHANGELOG.md README.md
 command git commit -m "Release $tag"
