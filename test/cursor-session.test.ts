@@ -463,6 +463,103 @@ describe("streamCursor", () => {
 		});
 	});
 
+	it("delivers a tool call that arrives before the model step completes", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let second: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number; stepDurationMs?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
+			setTimeout(() => {
+				second = execute({ path: "later.org" }, { toolCallId: "call-second" });
+				options.onDelta?.({ update: { type: "step-completed", stepId: 1, stepDurationMs: 250 } });
+			}, 250);
+			return {
+				wait: () => first.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-first",
+			name: "read",
+			arguments: { path: "README.org" },
+		});
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-second",
+			name: "read",
+			arguments: { path: "later.org" },
+		});
+
+		const settled = await Promise.race([
+			second?.then((value) => value, (error: unknown) => error),
+			new Promise<"still-parked">((resolve) => setTimeout(() => resolve("still-parked"), 50)),
+		]);
+		expect(settled).toBe("still-parked");
+	});
+
+	it("rejects a tool call that arrives after the model step completed", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		let late: Promise<unknown> | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number; stepDurationMs?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
+			setTimeout(() => {
+				options.onDelta?.({ update: { type: "step-completed", stepId: 1, stepDurationMs: 40 } });
+				late = execute({ path: "later.org" }, { toolCallId: "call-late" });
+			}, 40);
+			return {
+				wait: () => first.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-first",
+			name: "read",
+			arguments: { path: "README.org" },
+		});
+		expect(called.content).not.toContainEqual(expect.objectContaining({ id: "call-late" }));
+
+		const settled = await Promise.race([
+			new Promise<unknown>((resolve) => setTimeout(() => late?.then(resolve, resolve), 20)),
+			new Promise<"still-parked">((resolve) => setTimeout(() => resolve("still-parked"), 400)),
+		]);
+		expect(settled).toEqual({
+			content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
+			isError: true,
+		});
+	});
+
 	it("sends a user message that arrives with a parked tool result", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let toolResult: Promise<unknown> | undefined;

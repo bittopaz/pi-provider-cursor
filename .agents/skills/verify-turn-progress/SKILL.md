@@ -75,7 +75,7 @@ Sync commit: `66f6b8f88f9b38f89156dea85b66bd56e69ec44d`
 | `FollowReply`, `FollowFails` | the follow-up `startDrive` |
 | `Abort` | `watch`, the park abort listener, or `signal.aborted` |
 
-`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
+`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path after `if (stepOpen) return`. While a Cursor step is open that callback returns and does not deliver. The open-step hold is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
 
 ## Bounds and assumptions
 

@@ -90,6 +90,7 @@ let sink: Sink | undefined;
 let driveToken = 0;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let expectedToolCount: number | undefined;
+let stepOpen = false;
 let unwatch: (() => void) | undefined;
 let disposing: Promise<void> | undefined;
 let modelCalls: ModelCallTokens[] = [];
@@ -442,9 +443,11 @@ function settle(park: Park): boolean {
 
 // execute() runs before the sentence's text deltas. On one grok-4.7 step the
 // widest text gap was 28ms, and tool-requests-listed followed the last text
-// by 11ms. The list flushes once every announced call is parked. This quiet
-// gap flushes the calls that arrived, including when the announced count is
-// higher than that set. Waiting for the missing calls leaves the run parked.
+// by 11ms. The list flushes once every announced call is parked. While Cursor's
+// step is open, that list is not the end of the step: a later call can still
+// arrive, and delivering early rejects it. step-completed delivers the calls
+// that parked. With no step event, this quiet gap still delivers a short set
+// so the turn cannot stay on Working.
 const FLUSH_QUIET_MS = 100;
 
 function freshParks(): Park[] {
@@ -460,6 +463,10 @@ function clearFlushTimer(): void {
 function scheduleFlush(): void {
 	const fresh = freshParks();
 	if (fresh.length === 0) return;
+	if (stepOpen) {
+		clearFlushTimer();
+		return;
+	}
 	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length >= expectedToolCount) {
 		clearFlushTimer();
 		queueMicrotask(() => flushParks());
@@ -468,6 +475,10 @@ function scheduleFlush(): void {
 	clearFlushTimer();
 	flushTimer = setTimeout(() => {
 		flushTimer = undefined;
+		// step-started can win the race against a timer armed by an earlier
+		// execute(). A short flush while the step is open drops the calls
+		// that have not parked yet.
+		if (stepOpen) return;
 		// The announced count can stay above the calls that parked. Holding
 		// the step open for the missing ones leaves the run parked and the
 		// UI on "working...".
@@ -577,6 +588,7 @@ function withoutEditPath(edit: JsonObject): JsonObject {
 }
 
 function openSink(turn: CursorTurn): Sink {
+	stepOpen = false;
 	turn.stream.push({ type: "start", partial: turn.partial });
 	const current: Sink = {
 		stream: turn.stream,
@@ -622,6 +634,19 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		...(update.type === "tool-requests-listed" ? { callCount: update.callCount } : {}),
 	});
 	void turn.options?.onProviderStreamEvent?.(update, turn.model);
+	if (update.type === "step-started") {
+		stepOpen = true;
+		clearFlushTimer();
+		return;
+	}
+	if (update.type === "step-completed") {
+		stepOpen = false;
+		const current = sink;
+		if (!current || current.closed) return;
+		expectedToolCount = undefined;
+		if (freshParks().length > 0) flushParks();
+		return;
+	}
 	if (update.type === "model-call-completed") {
 		modelCalls.push(update.usage);
 		return;
@@ -749,6 +774,7 @@ async function dispose(): Promise<void> {
 	if (disposing) return disposing;
 	clearFlushTimer();
 	expectedToolCount = undefined;
+	stepOpen = false;
 	splitEdits.clear();
 	const current = live;
 	live = undefined;
