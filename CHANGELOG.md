@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a turn staying on Working when Cursor lists a tool call that never starts beside one that does. The calls that parked are delivered after 8 seconds, which is longer than the gap a later call in that step has taken to start. `step-completed` does not arrive until those calls finish.
+
 ## [0.0.6] - 2026-12-02
 
 ### Fixed

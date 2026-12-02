@@ -89,6 +89,7 @@ let live: Live | undefined;
 let sink: Sink | undefined;
 let driveToken = 0;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let stallTimer: ReturnType<typeof setTimeout> | undefined;
 let expectedToolCount: number | undefined;
 let stepOpen = false;
 let unwatch: (() => void) | undefined;
@@ -451,17 +452,37 @@ function settle(park: Park): boolean {
 // short set stays parked while the step is open, and a later call in that step
 // is not rejected. step-completed still delivers a short set. With no step
 // event, this quiet gap delivers the calls that arrived so the turn cannot
-// stay on Working.
+// stay on Working. A later start in one open step was measured 3549ms after
+// the previous start. A short set that is still short 8s after the last park
+// is delivered. The missing call is not going to park, and step-completed
+// waits on the calls that did, so the turn would stay on Working.
 const FLUSH_QUIET_MS = 100;
+const FLUSH_STALL_MS = 8_000;
 
 function freshParks(): Park[] {
 	return [...parks.values()].filter((park) => !park.emitted);
 }
 
 function clearFlushTimer(): void {
-	if (flushTimer === undefined) return;
-	clearTimeout(flushTimer);
-	flushTimer = undefined;
+	if (flushTimer !== undefined) {
+		clearTimeout(flushTimer);
+		flushTimer = undefined;
+	}
+	if (stallTimer !== undefined) {
+		clearTimeout(stallTimer);
+		stallTimer = undefined;
+	}
+}
+
+function armStall(): void {
+	if (stallTimer !== undefined) clearTimeout(stallTimer);
+	stallTimer = setTimeout(() => {
+		stallTimer = undefined;
+		const pending = freshParks();
+		if (pending.length === 0 || !stepOpen || announcedSetParked(pending)) return;
+		expectedToolCount = undefined;
+		flushParks();
+	}, FLUSH_STALL_MS);
 }
 
 function announcedSetParked(fresh: readonly Park[]): boolean {
@@ -473,6 +494,7 @@ function scheduleFlush(): void {
 	if (fresh.length === 0) return;
 	if (stepOpen && !announcedSetParked(fresh)) {
 		clearFlushTimer();
+		armStall();
 		return;
 	}
 	clearFlushTimer();
@@ -484,6 +506,7 @@ function scheduleFlush(): void {
 		// execute(). A short flush while the step is open drops the calls
 		// that have not parked yet. A full announced set still flushes. The
 		// quiet gap is what kept the rest of the sentence on this message.
+		if (stepOpen && !announcedSetParked(pending)) armStall();
 		if (stepOpen && !announcedSetParked(pending)) return;
 		// The announced count can stay above the calls that parked. Holding
 		// the step open for the missing ones leaves the run parked and the

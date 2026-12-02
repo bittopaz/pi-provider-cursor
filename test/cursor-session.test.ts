@@ -692,100 +692,89 @@ describe("streamCursor", () => {
 	});
 
 	it("delivers the parked call when the open step's other listed call never starts", async () => {
-		vi.useFakeTimers();
-		try {
-			setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
-			const send = vi.fn(async (_text: string, options: {
-				onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number } }) => void;
-				local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
-			}) => {
-				const execute = options.local?.customTools?.read?.execute;
-				if (!execute) throw new Error("expected a read custom tool");
-				options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
-				options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
-				const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
-				return {
-					wait: () => first.then(
-						() => ({ status: "finished" as const, result: "should-not-continue" }),
-						() => ({ status: "cancelled" as const }),
-					),
-					cancel: async () => undefined,
-				};
-			});
-			finishedAgent(send);
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
+			return {
+				wait: () => first.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
 
-			const pending = streamCursor(model, transcript([
+		let giveUp: ReturnType<typeof setTimeout> | undefined;
+		const outcome = await Promise.race([
+			streamCursor(model, transcript([
 				{ role: "user", content: "read the notes", timestamp: 1 },
-			]), { apiKey: "test-key" }).result();
-			await vi.advanceTimersByTimeAsync(8_000);
-			const outcome = await Promise.race([
-				pending.then((message) => ({ kind: "done" as const, message })),
-				Promise.resolve({ kind: "working" as const }),
-			]);
+			]), { apiKey: "test-key" }).result().then((message) => ({ kind: "done" as const, message })),
+			new Promise<{ kind: "working" }>((resolve) => {
+				giveUp = setTimeout(() => resolve({ kind: "working" }), 9_000);
+			}),
+		]);
+		if (giveUp !== undefined) clearTimeout(giveUp);
 
-			expect(outcome.kind).toBe("done");
-			if (outcome.kind !== "done") return;
-			expect(outcome.message.stopReason).toBe("toolUse");
-			expect(outcome.message.content).toContainEqual({
-				type: "toolCall",
-				id: "call-first",
-				name: "read",
-				arguments: { path: "README.org" },
-			});
-		} finally {
-			vi.useRealTimers();
-		}
-	});
+		expect(outcome.kind).toBe("done");
+		if (outcome.kind !== "done") return;
+		expect(outcome.message.stopReason).toBe("toolUse");
+		expect(outcome.message.content).toContainEqual({
+			type: "toolCall",
+			id: "call-first",
+			name: "read",
+			arguments: { path: "README.org" },
+		});
+	}, 12_000);
 
 	it("keeps a call that starts a few seconds into the open step on that message", async () => {
-		vi.useFakeTimers();
-		try {
-			setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
-			const send = vi.fn(async (_text: string, options: {
-				onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number } }) => void;
-				local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
-			}) => {
-				const execute = options.local?.customTools?.read?.execute;
-				if (!execute) throw new Error("expected a read custom tool");
-				options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
-				options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
-				const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
-				setTimeout(() => {
-					void execute({ path: "later.org" }, { toolCallId: "call-second" });
-				}, 3_500);
-				return {
-					wait: () => first.then(
-						() => ({ status: "finished" as const, result: "should-not-continue" }),
-						() => ({ status: "cancelled" as const }),
-					),
-					cancel: async () => undefined,
-				};
-			});
-			finishedAgent(send);
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 2 } });
+			const first = execute({ path: "README.org" }, { toolCallId: "call-first" });
+			setTimeout(() => {
+				void execute({ path: "later.org" }, { toolCallId: "call-second" });
+			}, 3_500);
+			return {
+				wait: () => first.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
 
-			const pending = streamCursor(model, transcript([
-				{ role: "user", content: "read the notes", timestamp: 1 },
-			]), { apiKey: "test-key" }).result();
-			await vi.advanceTimersByTimeAsync(3_500);
-			await vi.advanceTimersByTimeAsync(100);
-			const called = await pending;
-			expect(called.stopReason).toBe("toolUse");
-			expect(called.content).toContainEqual({
-				type: "toolCall",
-				id: "call-first",
-				name: "read",
-				arguments: { path: "README.org" },
-			});
-			expect(called.content).toContainEqual({
-				type: "toolCall",
-				id: "call-second",
-				name: "read",
-				arguments: { path: "later.org" },
-			});
-		} finally {
-			vi.useRealTimers();
-		}
-	});
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-first",
+			name: "read",
+			arguments: { path: "README.org" },
+		});
+		expect(called.content).toContainEqual({
+			type: "toolCall",
+			id: "call-second",
+			name: "read",
+			arguments: { path: "later.org" },
+		});
+	}, 10_000);
 
 	it("rejects a tool call that arrives after the model step completed", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
