@@ -3,7 +3,8 @@ EXTENDS Integers
 
 \* One Cursor model step in src/cursor-session.ts.
 \*
-\* StepStart     applyUpdate on step-started. It sets stepOpen and clears the timer.
+\* StepStart     applyUpdate on step-started. It sets stepOpen and scheduleFlush
+\*              clears the timer while the announced set is still short.
 \* Execute       customTools execute, then scheduleFlush.
 \* TimerFire     the FLUSH_QUIET_MS callback in scheduleFlush.
 \* StepComplete  applyUpdate on step-completed. It clears stepOpen and calls flushParks.
@@ -13,7 +14,8 @@ EXTENDS Integers
 \* sets it: scheduleFlush returns while the step is open and the announced set
 \* is still short, step-started clears the timer, and the timer callback returns
 \* before it clears expectedToolCount. A full announced set is delivered by the
-\* microtask even while the step is open. That path is outside this model.
+\* quiet timer even while the step is open, once text has been quiet for
+\* FLUSH_QUIET_MS. That path is outside this model.
 \* The broken flag removes the guard, so the quiet timer can deliver a short
 \* set while the step is still open.
 

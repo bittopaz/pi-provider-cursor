@@ -28,20 +28,18 @@ function has(name, ok) {
 }
 
 const schedule = bodyOf("function scheduleFlush(): void");
-const openGuard = schedule.indexOf("if (stepOpen)");
-const microtask = schedule.indexOf("queueMicrotask");
-has("hold", openGuard >= 0 && microtask >= 0 && openGuard < microtask);
+has("hold", schedule.includes("if (stepOpen && !announcedSetParked(fresh))") && !schedule.includes("queueMicrotask"));
 
 const timeoutAt = schedule.indexOf("setTimeout");
 const callback = timeoutAt < 0 ? "" : schedule.slice(timeoutAt);
-const waitAt = callback.indexOf("if (stepOpen) return");
+const waitAt = callback.indexOf("if (stepOpen && !announcedSetParked(pending)) return");
 const clearAt = callback.indexOf("expectedToolCount = undefined");
 has("timer", waitAt >= 0 && clearAt >= 0 && waitAt < clearAt);
 
 const update = bodyOf("function applyUpdate");
 const started = update.indexOf('update.type === "step-started"');
 const completed = update.indexOf('update.type === "step-completed"');
-has("start", started >= 0 && update.slice(started, started + 180).includes("stepOpen = true") && update.slice(started, started + 180).includes("clearFlushTimer()"));
+has("start", started >= 0 && update.slice(started, started + 240).includes("stepOpen = true") && update.slice(started, started + 240).includes("scheduleFlush()"));
 has("complete", completed >= 0 && update.slice(completed, completed + 280).includes("stepOpen = false") && update.slice(completed, completed + 280).includes("flushParks()"));
 
 if (missing.length === 0) {
@@ -52,7 +50,7 @@ if (missing.length === 0) {
 process.stderr.write(`contract drift: ${missing.join(", ")}\n`);
 if (missing.includes("hold") || missing.includes("timer")) {
   process.stderr.write(
-    "scheduleFlush delivers while stepOpen is true. A tool call that arrives later in the same Cursor step is rejected, and the write it was supposed to do never runs.\n",
+    "scheduleFlush delivers a short set while stepOpen is true. A tool call that arrives later in the same Cursor step is rejected, and the write it was supposed to do never runs.\n",
   );
 }
 if (missing.includes("start") || missing.includes("complete")) {

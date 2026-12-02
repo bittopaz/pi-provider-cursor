@@ -443,12 +443,15 @@ function settle(park: Park): boolean {
 
 // execute() runs before the sentence's text deltas. On one grok-4.7 step the
 // widest text gap was 28ms, and tool-requests-listed followed the last text
-// by 11ms. The SDK completes the step at model-call-completed, after the
-// announced tools finish, so waiting for step-completed never delivers them.
-// The announced set is delivered while the step is still open. A short set
-// stays parked, and a later call in that step is not rejected. step-completed
-// still delivers a short set. With no step event, this quiet gap delivers the
-// calls that arrived so the turn cannot stay on Working.
+// by 11ms. Closing on the next microtask, once the announced calls had parked,
+// cut the sentence at that gap and the rest was written onto the next reply.
+// The announced set waits out this same quiet gap, including while the step is
+// open. A later text-delta rearms it. The SDK completes the step only after
+// those tools finish, so waiting for step-completed never delivers them. A
+// short set stays parked while the step is open, and a later call in that step
+// is not rejected. step-completed still delivers a short set. With no step
+// event, this quiet gap delivers the calls that arrived so the turn cannot
+// stay on Working.
 const FLUSH_QUIET_MS = 100;
 
 function freshParks(): Park[] {
@@ -468,29 +471,24 @@ function announcedSetParked(fresh: readonly Park[]): boolean {
 function scheduleFlush(): void {
 	const fresh = freshParks();
 	if (fresh.length === 0) return;
-	const announced = announcedSetParked(fresh);
-	if (stepOpen) {
-		if (!announced) {
-			clearFlushTimer();
-			return;
-		}
-	}
-	if (announced) {
+	if (stepOpen && !announcedSetParked(fresh)) {
 		clearFlushTimer();
-		queueMicrotask(() => flushParks());
 		return;
 	}
 	clearFlushTimer();
 	flushTimer = setTimeout(() => {
 		flushTimer = undefined;
+		const pending = freshParks();
+		if (pending.length === 0) return;
 		// step-started can win the race against a timer armed by an earlier
 		// execute(). A short flush while the step is open drops the calls
-		// that have not parked yet.
-		if (stepOpen) return;
+		// that have not parked yet. A full announced set still flushes. The
+		// quiet gap is what kept the rest of the sentence on this message.
+		if (stepOpen && !announcedSetParked(pending)) return;
 		// The announced count can stay above the calls that parked. Holding
 		// the step open for the missing ones leaves the run parked and the
 		// UI on "working...".
-		expectedToolCount = undefined;
+		if (!announcedSetParked(pending)) expectedToolCount = undefined;
 		flushParks();
 	}, FLUSH_QUIET_MS);
 }
@@ -642,9 +640,11 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		...(update.type === "tool-requests-listed" ? { callCount: update.callCount } : {}),
 	});
 	void turn.options?.onProviderStreamEvent?.(update, turn.model);
+	// A full announced set still has to be delivered after the step opens.
+	// Clearing its timer here and not arming it again leaves the turn on Working.
 	if (update.type === "step-started") {
 		stepOpen = true;
-		clearFlushTimer();
+		scheduleFlush();
 		return;
 	}
 	if (update.type === "step-completed") {

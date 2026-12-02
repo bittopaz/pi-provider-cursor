@@ -7,7 +7,6 @@ EXTENDS Integers
 \*   List                     applyUpdate "tool-requests-listed", scheduleFlush
 \*   Text                     applyUpdate "text-delta", scheduleFlush
 \*   TimerFire                the FLUSH_QUIET_MS callback in scheduleFlush
-\*   MicrotaskFlush           the queueMicrotask callback, which calls flushParks
 \*   WaitReply, RunFails      startDrive after run.wait, or the runCursorTurn catch
 \*   PiPlain                  runCursorTurn resumes when the tool result has no new user text
 \*   PiSteer                  runCursorTurn with new user text and no image
@@ -28,35 +27,30 @@ VARIABLES
   arrived,    \* fresh parked calls on the open step. At most 2.
   announced,  \* 0 means tool-requests-listed has not arrived. Otherwise its callCount, 1 or 2.
   timer,      \* the 100ms quiet timer is armed
-  microtask,  \* flushParks is queued because the announced count was met
   texts,      \* text-delta events on this step. At most 2.
   lists,      \* tool-requests-listed events on this step. At most 2.
   retries,    \* a second execute of a call that is already parked. At most 1.
   follow,     \* "none" | "plain" | "steer" | "image"
   open        \* step-started has fired and the calls have not been delivered
 
-vars == <<status, outcome, arrived, announced, timer, microtask, texts, lists, retries, follow, open>>
+vars == <<status, outcome, arrived, announced, timer, texts, lists, retries, follow, open>>
 
-\* scheduleFlush. A queued microtask is not cancelled when the timer is rearmed.
-\* While the step is open the quiet timer is not armed. A full announced set still
-\* queues the microtask. The SDK sends step-completed only after those tools finish,
-\* so waiting for it never delivers them. DeliverFullWhileOpen FALSE is that wait.
+\* scheduleFlush. While the step is open a short set does not arm the timer.
+\* A full announced set, and any set while the step is closed, arms the quiet
+\* timer. A later text-delta runs scheduleFlush again and rearms it, so that
+\* text still joins this message. DeliverFullWhileOpen is the timer callback
+\* delivering the full set while the step is open. FALSE waits for
+\* step-completed, which the SDK sends only after those tools finish.
 Schedule ==
-  IF open /\ ~(DeliverFullWhileOpen /\ announced' > 0 /\ arrived' >= announced')
-  THEN /\ timer' = FALSE
-       /\ microtask' = microtask
-  ELSE IF announced' > 0 /\ arrived' >= announced'
-  THEN /\ timer' = FALSE
-       /\ microtask' = TRUE
-  ELSE /\ timer' = TRUE
-       /\ microtask' = microtask
+  IF open /\ ~(announced' > 0 /\ arrived' >= announced')
+  THEN timer' = FALSE
+  ELSE timer' = TRUE
 
 \* Drop the step's bookkeeping once the stream has left the tool step.
 ResetStep ==
   /\ arrived' = 0
   /\ announced' = 0
   /\ timer' = FALSE
-  /\ microtask' = FALSE
   /\ texts' = 0
   /\ lists' = 0
   /\ retries' = 0
@@ -68,7 +62,6 @@ Init ==
   /\ arrived = 0
   /\ announced = 0
   /\ timer = FALSE
-  /\ microtask = FALSE
   /\ texts = 0
   /\ lists = 0
   /\ retries = 0
@@ -93,8 +86,7 @@ List ==
   /\ announced' \in 1..2
   /\ arrived' = arrived
   /\ IF arrived = 0
-     THEN /\ timer' = timer
-          /\ microtask' = microtask
+     THEN timer' = timer
      ELSE Schedule
   /\ UNCHANGED <<status, outcome, texts, retries, follow, open>>
 
@@ -120,8 +112,7 @@ Text ==
   /\ arrived' = arrived
   /\ announced' = announced
   /\ IF arrived = 0
-     THEN /\ timer' = timer
-          /\ microtask' = microtask
+     THEN timer' = timer
      ELSE Schedule
   /\ UNCHANGED <<status, outcome, lists, retries, follow, open>>
 
@@ -136,54 +127,44 @@ Retry ==
   /\ Schedule
   /\ UNCHANGED <<status, outcome, texts, lists, follow, open>>
 
-\* The quiet-timer callback. The current code clears the announced count first, so a short
-\* step still delivers. The broken variant calls flushParks while the count is still short,
-\* flushParks returns, and the timer is not armed again.
-\* step-started clears the quiet timer and leaves a queued microtask in place.
+\* step-started calls scheduleFlush. A short set drops the quiet timer.
+\* A full announced set arms it again, so the calls are still delivered.
 StepStart ==
   /\ status = "working"
   /\ ~open
   /\ open' = TRUE
-  /\ timer' = FALSE
-  /\ UNCHANGED <<status, outcome, arrived, announced, microtask, texts, lists, retries, follow>>
+  /\ IF announced > 0 /\ arrived >= announced
+     THEN timer' = TRUE
+     ELSE timer' = FALSE
+  /\ UNCHANGED <<status, outcome, arrived, announced, texts, lists, retries, follow>>
 
-\* The quiet-timer callback. While the step is open it returns without delivering.
+\* The quiet-timer callback. The current code clears the announced count first
+\* when the set is still short, so that short step still delivers. The broken
+\* variant calls flushParks while the count is still short, flushParks returns,
+\* and the timer is not armed again.
+\* A short set while the step is open returns without delivering. A full
+\* announced set delivers, including while the step is open, unless
+\* DeliverFullWhileOpen is FALSE.
 TimerFire ==
   /\ status = "working"
   /\ timer
   /\ arrived > 0
-  /\ IF open
+  /\ IF open /\ ~(DeliverFullWhileOpen /\ announced > 0 /\ arrived >= announced)
      THEN /\ timer' = FALSE
-          /\ UNCHANGED <<status, outcome, follow, arrived, announced, texts, lists, retries, microtask, open>>
+          /\ UNCHANGED <<status, outcome, follow, arrived, announced, texts, lists, retries, open>>
      ELSE /\ timer' = FALSE
           /\ IF QuietFlushesShort \/ announced = 0 \/ arrived >= announced
              THEN /\ status' = "parked"
                   /\ outcome' = "tool"
                   /\ follow' = "none"
                   /\ ResetStep
-             ELSE /\ microtask' = microtask
-                  /\ UNCHANGED <<status, outcome, follow, arrived, announced, texts, lists, retries, open>>
-
-\* queueMicrotask runs flushParks. A short count returns without delivering and without
-\* cancelling a timer that was armed after this microtask was queued.
-MicrotaskFlush ==
-  /\ status = "working"
-  /\ microtask
-  /\ arrived > 0
-  /\ IF announced > 0 /\ arrived < announced
-     THEN /\ microtask' = FALSE
-          /\ UNCHANGED <<status, outcome, timer, follow, arrived, announced, texts, lists, retries, open>>
-     ELSE /\ status' = "parked"
-          /\ outcome' = "tool"
-          /\ follow' = "none"
-          /\ ResetStep
+             ELSE UNCHANGED <<status, outcome, follow, arrived, announced, texts, lists, retries, open>>
 
 \* startDrive observes run.wait finished and no fresh park remains. The stream closes with a reply.
 WaitReply ==
   /\ status = "working"
   /\ arrived = 0
   /\ ~timer
-  /\ ~microtask
   /\ status' = "done"
   /\ outcome' = "reply"
   /\ follow' = "none"
@@ -205,7 +186,7 @@ PiPlain ==
   /\ follow' = "plain"
   /\ status' = "followWorking"
   /\ outcome' = "none"
-  /\ UNCHANGED <<arrived, announced, timer, microtask, texts, lists, retries, open>>
+  /\ UNCHANGED <<arrived, announced, timer, texts, lists, retries, open>>
 
 \* New user text and no image. The current code resolves the park before await planSteer.
 \* planSteer can wait for that same park. Resolving first lets it return. Waiting first never returns.
@@ -217,7 +198,7 @@ PiSteer ==
   /\ IF ResolveBeforeSteer
      THEN status' = "followWorking"
      ELSE status' = "steering"
-  /\ UNCHANGED <<arrived, announced, timer, microtask, texts, lists, retries, open>>
+  /\ UNCHANGED <<arrived, announced, timer, texts, lists, retries, open>>
 
 \* An image skips planSteer. Both orders then cancel the run and send the new text.
 PiImage ==
@@ -226,19 +207,19 @@ PiImage ==
   /\ follow' = "image"
   /\ status' = "followWorking"
   /\ outcome' = "none"
-  /\ UNCHANGED <<arrived, announced, timer, microtask, texts, lists, retries, open>>
+  /\ UNCHANGED <<arrived, announced, timer, texts, lists, retries, open>>
 
 FollowReply ==
   /\ status = "followWorking"
   /\ status' = "done"
   /\ outcome' = "reply"
-  /\ UNCHANGED <<arrived, announced, timer, microtask, texts, lists, retries, follow, open>>
+  /\ UNCHANGED <<arrived, announced, timer, texts, lists, retries, follow, open>>
 
 FollowFails ==
   /\ status = "followWorking"
   /\ status' = "done"
   /\ outcome' = "error"
-  /\ UNCHANGED <<arrived, announced, timer, microtask, texts, lists, retries, follow, open>>
+  /\ UNCHANGED <<arrived, announced, timer, texts, lists, retries, follow, open>>
 
 \* AbortSignal. Optional. A turn must finish even when Pi does not abort.
 Abort ==
@@ -260,7 +241,6 @@ Next ==
   \/ Text
   \/ Retry
   \/ TimerFire
-  \/ MicrotaskFlush
   \/ WaitReply
   \/ RunFails
   \/ PiPlain
@@ -271,12 +251,11 @@ Next ==
   \/ Abort
   \/ Done
 
-\* The timer, the queued flush, and a reply are the runtime's job once they are enabled.
+\* The quiet timer and a reply are the runtime's job once they are enabled.
 \* A second tool call, the list event, text, retry, failure, abort, and which follow-up
 \* Pi sends are optional. They may never happen.
 Fairness ==
   /\ WF_vars(TimerFire)
-  /\ WF_vars(MicrotaskFlush)
   /\ WF_vars(WaitReply)
   /\ WF_vars(FollowReply)
   /\ WF_vars(OpenList)
@@ -305,13 +284,11 @@ TypeOK ==
   /\ arrived \in 0..2
   /\ announced \in 0..2
   /\ timer \in BOOLEAN
-  /\ microtask \in BOOLEAN
   /\ texts \in 0..2
   /\ lists \in 0..2
   /\ retries \in 0..1
   /\ follow \in {"none", "plain", "steer", "image"}
   /\ (timer => (arrived > 0))
-  /\ (microtask => (arrived > 0))
   /\ ((announced > 0) => (lists > 0))
   /\ (status = "working" => outcome = "none" /\ follow = "none")
   /\ (status = "parked" => outcome = "tool" /\ follow = "none")
@@ -322,7 +299,6 @@ TypeOK ==
        /\ arrived = 0
        /\ announced = 0
        /\ ~timer
-       /\ ~microtask
        /\ texts = 0
        /\ lists = 0
        /\ retries = 0

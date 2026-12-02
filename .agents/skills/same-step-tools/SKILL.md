@@ -17,7 +17,7 @@ Run the check when a change edits any of these in `src/cursor-session.ts`:
 - the `step-started` and `step-completed` arms of `applyUpdate`
 - the `execute` closure in `customTools`, where a closed sink rejects a call
 
-Leave the check alone for argument translation, usage, thinking text, and the side request. A turn that never receives step events is the turn-progress check.
+Leave the check alone for argument translation, usage, thinking text, and the side request. A turn that never receives step events is the turn-progress check. Text that arrives after the announced calls park is the whole-message check.
 
 ## Run
 
@@ -64,7 +64,7 @@ Sync commit: `9e2b6552886d843272b20af022cbde4b99c1c88f`
 | `StepComplete` | `applyUpdate` on `step-completed`, then `flushParks` when calls are parked |
 | `LateExecute` | `execute` after `flushParks` has set `sink.closed` |
 
-`TimerWaitsForStep` is `if (stepOpen) return` in `scheduleFlush` before `queueMicrotask`, the same guard at the start of the timer callback, and `clearFlushTimer` on `step-started`.
+`TimerWaitsForStep` is the short-set return while `stepOpen` is true, in `scheduleFlush` and at the start of the quiet-timer callback. `step-started` calls `scheduleFlush`, which clears that timer for a short set. A full announced set is delivered by that timer while the step is open. That delivery is outside this model.
 
 ## Bounds and assumptions
 

@@ -21,7 +21,7 @@ Run the check when a change edits any of these in `src/cursor-session.ts`:
 - the `execute` closure in `customTools`
 - `watch`, `finishAborted`, `finishError`, `fail`
 
-Leave the check alone for argument translation, usage, thinking text, and the side request. Those are outside the model.
+Leave the check alone for argument translation, usage, thinking text, and the side request. Those are outside the model. Text that arrives after the announced calls park is the whole-message check.
 
 ## Run
 
@@ -67,7 +67,6 @@ Sync commit: `66f6b8f88f9b38f89156dea85b66bd56e69ec44d`
 | `List` | `applyUpdate` on `tool-requests-listed`, then `scheduleFlush` |
 | `Text` | `applyUpdate` on `text-delta`, then `scheduleFlush` |
 | `TimerFire` | the `FLUSH_QUIET_MS` callback in `scheduleFlush` |
-| `MicrotaskFlush` | the `queueMicrotask` callback, which calls `flushParks` |
 | `WaitReply`, `RunFails` | `startDrive` after `run.wait`, or the `runCursorTurn` catch |
 | `PiPlain` | tool result, no new user text: `resolvePark`, then `resumeParked` |
 | `PiSteer` | new user text and no image |
@@ -75,7 +74,7 @@ Sync commit: `66f6b8f88f9b38f89156dea85b66bd56e69ec44d`
 | `FollowReply`, `FollowFails` | the follow-up `startDrive` |
 | `Abort` | `watch`, the park abort listener, or `signal.aborted` |
 
-`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path after `if (stepOpen) return`. While a Cursor step is open that callback returns and does not deliver. `DeliverFullWhileOpen` is the microtask that runs once every call `tool-requests-listed` announced has parked, including while that step is still open. The SDK sends `step-completed` only after those tools finish, so a full set that waits for `step-completed` never leaves Working. `TurnProgressBrokenOpen.cfg` is that wait. A short set may stay parked while the step is open. That wait is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
+`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path where the announced set is still short. While a Cursor step is open that callback returns for a short set and does not deliver. `DeliverFullWhileOpen` is that same callback delivering a full announced set while the step is still open, after the quiet gap. The SDK sends `step-completed` only after those tools finish, so a full set that waits for `step-completed` never leaves Working. `TurnProgressBrokenOpen.cfg` is that wait. A short set may stay parked while the step is open. That wait is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
 
 ## Bounds and assumptions
 
@@ -89,7 +88,7 @@ The model is finite. These bounds are the scope, not a claim about larger steps:
 - An image skips steer, `run.cancel()` settles, and the following `send` is one reply step.
 - Pi returns a result for every tool call that step delivered, including every file of a split edit.
 - Abort, a second tool call, the list, text, retry, a run failure, and which follow-up Pi sends are optional. They may never happen.
-- The quiet timer, the queued flush, a reply when nothing is parked, and the follow-up reply are fair. Once one of those stays enabled, the runtime takes it.
+- The quiet timer, a reply when nothing is parked, and the follow-up reply are fair. Once one of those stays enabled, the runtime takes it.
 
 A pass covers this model under those bounds. It does not cover a follow-up that parks new tools, a split edit whose results arrive one file at a time, two provider calls overlapping `getUsage`, argument translation, usage, or thinking text. A partial split edit is the closest next target: `resolvePark` waits for every file, `resumeParked` opens the sink, and the drive already waiting is blocked on the park that is still short a file.
 

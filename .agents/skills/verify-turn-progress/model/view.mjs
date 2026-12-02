@@ -3,7 +3,7 @@ export const title = "A Pi turn leaves Working";
 const short = (v) => v.announced > 0 && v.arrived > 0 && v.arrived < v.announced;
 
 const givenUp = (v) =>
-  short(v) && !v.timer && !v.microtask && v.texts === 2 && v.lists === 2 && v.retries === 1;
+  short(v) && !v.timer && v.texts === 2 && v.lists === 2 && v.retries === 1;
 
 export const state = (v) => {
   if (v.status === "steering") return "Steer is waiting on the parked tool";
@@ -15,24 +15,22 @@ export const state = (v) => {
     if (v.outcome === "aborted") return "Aborted";
     return "Done";
   }
-  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.microtask && !v.timer) {
+  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.timer) {
     return "Working, the open step is holding its tool calls";
   }
   if (givenUp(v)) return "Working, and the missing call never comes";
-  if (short(v) && !v.timer && !v.microtask) return "Working, stuck short of the announced calls";
-  if (short(v) && v.microtask) return "Working, the early flush holds";
-  if (v.microtask) return "Working, delivering the tool calls";
-  if (short(v) && v.timer) return "Working, waiting out the quiet gap";
+  if (short(v) && !v.timer) return "Working, stuck short of the announced calls";
+  if (v.timer && v.arrived > 0) return "Working, waiting out the quiet gap";
   if (v.arrived > 0) return "Working, tool calls parked";
   return "Working";
 };
 
 export const group = (v) => {
-  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.microtask && !v.timer) {
+  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.timer) {
     return "Stuck";
   }
   if (v.status === "steering" || givenUp(v)) return "Stuck";
-  if (v.status === "working" && short(v) && !v.timer && !v.microtask) return "Stuck";
+  if (v.status === "working" && short(v) && !v.timer) return "Stuck";
   if (v.status === "done" || v.status === "parked") return "Closed";
   return "Open";
 };
@@ -49,7 +47,6 @@ const labels = {
   List: "the step lists its tool calls",
   Retry: "the same tool call is sent again",
   TimerFire: "the quiet gap passes",
-  MicrotaskFlush: "the queued flush runs",
   WaitReply: "the run finishes",
   RunFails: "the run fails",
   PiPlain: "the tool result comes back alone",
@@ -68,9 +65,6 @@ export const step = (action, from, to) => {
   }
   if (action === "TimerFire" && to === "Tools delivered") {
     return "the quiet gap passes and the parked calls are delivered";
-  }
-  if (action === "MicrotaskFlush" && to === "Working, the early flush holds") {
-    return "the queued flush holds for the missing call";
   }
   if (action === "PiSteer" && to === "Steer is waiting on the parked tool") {
     return "steer waits for the tool that this turn has not released";

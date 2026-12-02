@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed an assistant sentence that split onto the next reply. The announced tool calls closed the message on the next microtask, before the rest of the sentence arrived.
+
 ## [0.0.5] - 2026-12-02
 
 ### Fixed

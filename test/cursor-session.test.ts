@@ -378,6 +378,71 @@ describe("streamCursor", () => {
 		]);
 	});
 
+	it("keeps the rest of a sentence on its tool message when that text arrives on the next turn", async () => {
+		setCursorToolSource(() => [{ name: "echo", description: "Echo a label" }]);
+		const steer = vi.fn(async () => "complete_delivered" as const);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; callCount?: number; stepId?: number } }) => void;
+			local?: { customTools?: { echo?: { execute: (args: { label: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.echo?.execute;
+			if (!execute) throw new Error("expected an echo custom tool");
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			const pending = execute({ label: "run" }, { toolCallId: "call-1" });
+			options.onDelta?.({ update: { type: "text-delta", text: "until a tool turn sticks" } });
+			setTimeout(() => {
+				options.onDelta?.({ update: { type: "text-delta", text: ", then put the fix back and run the same turn again." } });
+			}, 0);
+			return {
+				wait: () => pending.then(
+					() => ({ status: "finished" as const, result: "kept the run" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+				steer,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "run the old provider", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content).toEqual([
+			{ type: "text", text: "until a tool turn sticks, then put the fix back and run the same turn again." },
+			{ type: "toolCall", id: "call-1", name: "echo", arguments: { label: "run" } },
+		]);
+
+		const steered = await streamCursor(model, transcript([
+			{ role: "user", content: "run the old provider", timestamp: 1 },
+			{
+				role: "assistant",
+				content: called.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "echo",
+				content: [{ type: "text", text: "log" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{ role: "user", content: "pls do this in a rex split right window in this tab", timestamp: 4 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(steered.stopReason).toBe("stop");
+		expect(steered.content).toEqual([{ type: "text", text: "kept the run" }]);
+		expect(steer).toHaveBeenCalledWith("pls do this in a rex split right window in this tab");
+	});
+
 	it("delivers the parked tool call when the announced count is never met", async () => {
 		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
 		let toolResult: Promise<unknown> | undefined;
@@ -555,6 +620,44 @@ describe("streamCursor", () => {
 			id: "call-second",
 			name: "read",
 			arguments: { path: "later.org" },
+		});
+	});
+
+	it("delivers an announced set when the model step opens after the calls park", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; callCount?: number; stepId?: number } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			const pending = execute({ path: "README.org" }, { toolCallId: "call-first" });
+			options.onDelta?.({ update: { type: "step-started", stepId: 1 } });
+			return {
+				wait: () => pending.then(
+					() => ({ status: "finished" as const, result: "should-not-continue" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const outcome = await Promise.race([
+			streamCursor(model, transcript([
+				{ role: "user", content: "read the notes", timestamp: 1 },
+			]), { apiKey: "test-key" }).result().then((message) => ({ kind: "done" as const, message })),
+			new Promise<{ kind: "working" }>((resolve) => setTimeout(() => resolve({ kind: "working" }), 500)),
+		]);
+		expect(outcome.kind).toBe("done");
+		if (outcome.kind !== "done") return;
+		expect(outcome.message.stopReason).toBe("toolUse");
+		expect(outcome.message.content).toContainEqual({
+			type: "toolCall",
+			id: "call-first",
+			name: "read",
+			arguments: { path: "README.org" },
 		});
 	});
 
