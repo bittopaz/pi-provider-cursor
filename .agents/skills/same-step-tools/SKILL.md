@@ -54,9 +54,7 @@ Move the sync commit below only after you have reread the covered functions at t
 
 ## Coverage
 
-Sync commit: `dd7aad5ec1e3d08e1dda257e415eb6f11eeb3720`
-
-The `stepOpen` guard was checked in the working tree on top of that commit, before this change was committed. After the commit that contains the guard, reread the covered functions, rerun `check.sh`, and move this line to that commit.
+Sync commit: `9e2b6552886d843272b20af022cbde4b99c1c88f`
 
 | Action | Code |
 | --- | --- |
