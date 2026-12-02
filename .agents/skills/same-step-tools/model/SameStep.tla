@@ -9,11 +9,13 @@ EXTENDS Integers
 \* StepComplete  applyUpdate on step-completed. It clears stepOpen and calls flushParks.
 \* LateExecute   execute after flushParks has closed the sink.
 \*
-\* TimerWaitsForStep is the stepOpen guard. The current code sets it:
-\* scheduleFlush returns while the step is open, step-started clears the timer,
-\* and the timer callback returns before it clears expectedToolCount.
-\* The broken flag removes that guard, so the quiet timer can deliver while the
-\* step is still open.
+\* TimerWaitsForStep is the stepOpen guard on the quiet timer. The current code
+\* sets it: scheduleFlush returns while the step is open and the announced set
+\* is still short, step-started clears the timer, and the timer callback returns
+\* before it clears expectedToolCount. A full announced set is delivered by the
+\* microtask even while the step is open. That path is outside this model.
+\* The broken flag removes the guard, so the quiet timer can deliver a short
+\* set while the step is still open.
 
 CONSTANTS TimerWaitsForStep
 ASSUME TimerWaitsForStep \in BOOLEAN

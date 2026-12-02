@@ -15,6 +15,7 @@ const jar = join(tmpdir(), "pi-cursor-tlc-1.7.4", "tla2tools.jar");
 const good = "TurnProgress.cfg";
 const brokenQuiet = "TurnProgressBrokenQuiet.cfg";
 const brokenSteer = "TurnProgressBrokenSteer.cfg";
+const brokenOpen = "TurnProgressBrokenOpen.cfg";
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -124,6 +125,7 @@ const configs = [
   { file: good, expect: "pass" },
   { file: brokenQuiet, expect: "fail" },
   { file: brokenSteer, expect: "fail" },
+  { file: brokenOpen, expect: "fail" },
 ];
 
 for (const config of configs) {

@@ -15,6 +15,9 @@ export const state = (v) => {
     if (v.outcome === "aborted") return "Aborted";
     return "Done";
   }
+  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.microtask && !v.timer) {
+    return "Working, the open step is holding its tool calls";
+  }
   if (givenUp(v)) return "Working, and the missing call never comes";
   if (short(v) && !v.timer && !v.microtask) return "Working, stuck short of the announced calls";
   if (short(v) && v.microtask) return "Working, the early flush holds";
@@ -25,6 +28,9 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
+  if (v.status === "working" && v.open && v.announced > 0 && v.arrived >= v.announced && !v.microtask && !v.timer) {
+    return "Stuck";
+  }
   if (v.status === "steering" || givenUp(v)) return "Stuck";
   if (v.status === "working" && short(v) && !v.timer && !v.microtask) return "Stuck";
   if (v.status === "done" || v.status === "parked") return "Closed";
@@ -38,6 +44,7 @@ export const colors = {
 };
 
 const labels = {
+  StepStart: "the model step opens",
   Execute: "a tool call parks",
   List: "the step lists its tool calls",
   Retry: "the same tool call is sent again",

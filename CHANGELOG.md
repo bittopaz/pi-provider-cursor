@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Fixed a turn staying on Working after every announced tool call had parked. The SDK completes the model step only after those tools finish, so waiting for `step-completed` never delivered them. The announced set is delivered while the step is open. A short set still waits.
 - Fixed a tool call that starts before the model step completes being dropped. The 100ms quiet gap was closing the step while Cursor still had it open, so the call returned "arrived after its step was delivered" and a later read saw a file the write never created. The quiet gap now waits while the step is open, and `step-completed` delivers the calls that parked.
 - Fixed a repeated delivery of a parked tool call rejecting that call. Cursor shares one result for the same tool call, so the parked call stays until its result arrives.
 

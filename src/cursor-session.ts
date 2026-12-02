@@ -443,11 +443,12 @@ function settle(park: Park): boolean {
 
 // execute() runs before the sentence's text deltas. On one grok-4.7 step the
 // widest text gap was 28ms, and tool-requests-listed followed the last text
-// by 11ms. The list flushes once every announced call is parked. While Cursor's
-// step is open, that list is not the end of the step: a later call can still
-// arrive, and delivering early rejects it. step-completed delivers the calls
-// that parked. With no step event, this quiet gap still delivers a short set
-// so the turn cannot stay on Working.
+// by 11ms. The SDK completes the step at model-call-completed, after the
+// announced tools finish, so waiting for step-completed never delivers them.
+// The announced set is delivered while the step is still open. A short set
+// stays parked, and a later call in that step is not rejected. step-completed
+// still delivers a short set. With no step event, this quiet gap delivers the
+// calls that arrived so the turn cannot stay on Working.
 const FLUSH_QUIET_MS = 100;
 
 function freshParks(): Park[] {
@@ -460,14 +461,21 @@ function clearFlushTimer(): void {
 	flushTimer = undefined;
 }
 
+function announcedSetParked(fresh: readonly Park[]): boolean {
+	return expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length >= expectedToolCount;
+}
+
 function scheduleFlush(): void {
 	const fresh = freshParks();
 	if (fresh.length === 0) return;
+	const announced = announcedSetParked(fresh);
 	if (stepOpen) {
-		clearFlushTimer();
-		return;
+		if (!announced) {
+			clearFlushTimer();
+			return;
+		}
 	}
-	if (expectedToolCount !== undefined && expectedToolCount > 0 && fresh.length >= expectedToolCount) {
+	if (announced) {
 		clearFlushTimer();
 		queueMicrotask(() => flushParks());
 		return;

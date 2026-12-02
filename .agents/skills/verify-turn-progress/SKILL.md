@@ -75,7 +75,7 @@ Sync commit: `66f6b8f88f9b38f89156dea85b66bd56e69ec44d`
 | `FollowReply`, `FollowFails` | the follow-up `startDrive` |
 | `Abort` | `watch`, the park abort listener, or `signal.aborted` |
 
-`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path after `if (stepOpen) return`. While a Cursor step is open that callback returns and does not deliver. The open-step hold is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
+`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path after `if (stepOpen) return`. While a Cursor step is open that callback returns and does not deliver. `DeliverFullWhileOpen` is the microtask that runs once every call `tool-requests-listed` announced has parked, including while that step is still open. The SDK sends `step-completed` only after those tools finish, so a full set that waits for `step-completed` never leaves Working. `TurnProgressBrokenOpen.cfg` is that wait. A short set may stay parked while the step is open. That wait is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
 
 ## Bounds and assumptions
 
