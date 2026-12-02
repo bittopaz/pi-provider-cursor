@@ -49,13 +49,14 @@ awk -v heading="## [$version] - $date" '
 	!done && /^## \[Unreleased\]/ {print heading; done=1; next}
 	{print}
 ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+perl -i -pe "s/\@v\d+\.\d+\.\d+/\@v$version/" README.md
 
 echo "== checks =="
 npm test
 npm run typecheck
 npm run build
 
-git add package.json package-lock.json CHANGELOG.md
+git add package.json package-lock.json CHANGELOG.md README.md
 command git commit -m "Release $tag"
 git tag "$tag"
 
