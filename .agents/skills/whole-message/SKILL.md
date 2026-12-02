@@ -56,7 +56,7 @@ Move the sync commit below only after you have reread the covered functions at t
 
 ## Coverage
 
-Sync commit: uncommitted. Confirmed against the working tree that arms `FLUSH_QUIET_MS` from `scheduleFlush` and does not flush an announced set on a microtask. After that change is committed, replace this line with that commit and rerun `check.sh`.
+Sync commit: `2eee6dd27bdf22a33570290820b8b6aec50a9ca1`
 
 | Action | Code |
 | --- | --- |
