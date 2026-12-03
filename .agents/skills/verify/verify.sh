@@ -567,22 +567,35 @@ def components(message):
     usage = message.get("usage") or {}
     return sum(usage.get(name) or 0 for name in ("input", "output", "cacheRead", "cacheWrite"))
 
+tool_messages = [message for message in assistants if message.get("stopReason") == "toolUse"]
+if not tool_messages:
+    raise SystemExit("no toolUse assistant message")
+tool_components = sum(components(message) for message in tool_messages)
+tool_context = (tool_messages[-1].get("usage") or {}).get("totalTokens") or 0
+if tool_components <= 0 or tool_context <= 0:
+    raise SystemExit(f"tool step recorded no usage: components={tool_components} totalTokens={tool_context}")
 final_usage = final.get("usage") or {}
 final_components = components(final)
 context_tokens = final_usage.get("totalTokens") or 0
-if not (context_tokens > 0 and final_components > context_tokens):
-    raise SystemExit(
-        f"final usage is not a multi-call sum: components={final_components} totalTokens={context_tokens}"
-    )
+if final_components <= 0 or context_tokens <= 0:
+    raise SystemExit(f"final reply recorded no usage: components={final_components} totalTokens={context_tokens}")
 all_components = sum(components(message) for message in assistants)
-if all_components != final_components:
-    raise SystemExit(f"assistant usage summed to {all_components}, final message has {final_components}")
-cost = (final_usage.get("cost") or {}).get("total")
+if all_components <= final_components:
+    raise SystemExit(
+        f"tool step usage was folded into the final message or left at zero: "
+        f"all={all_components} final={final_components}"
+    )
+if context_tokens >= all_components:
+    raise SystemExit(
+        f"totalTokens covers the whole turn, not the latest call on the final message: "
+        f"totalTokens={context_tokens} all={all_components}"
+    )
+cost = sum(((message.get("usage") or {}).get("cost") or {}).get("total") or 0 for message in assistants)
 if not isinstance(cost, (int, float)) or cost > 5:
     raise SystemExit(f"cost {cost}")
 print(
-    f"tool=read calls-sum={final_components}>context={context_tokens} "
-    f"once={all_components} cost={cost}"
+    f"tool=read tool-step={tool_components} reply={final_components} "
+    f"context={context_tokens}<all={all_components} cost={cost}"
 )
 PY
 }

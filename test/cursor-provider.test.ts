@@ -435,4 +435,474 @@ describe("streamCursor", () => {
 		expect(message.errorMessage).toContain("[redacted]");
 		expect(message.errorMessage).not.toContain(apiKey);
 	});
+
+	const grok47 = {
+		...model,
+		id: "grok-4.7",
+		contextWindow: 500_000,
+		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+	};
+
+	const readTool = {
+		name: "read",
+		description: "Read file contents",
+		inputSchema: { type: "object", properties: { path: { type: "string" } } },
+	};
+
+	type CallUsage = {
+		inputTokens: number;
+		outputTokens: number;
+		cacheReadTokens: number;
+		cacheWriteTokens: number;
+	};
+
+	function callUsage(input: number, output: number, extra?: { cacheRead?: number; cacheWrite?: number }): CallUsage {
+		return {
+			inputTokens: input,
+			outputTokens: output,
+			cacheReadTokens: extra?.cacheRead ?? 0,
+			cacheWriteTokens: extra?.cacheWrite ?? 0,
+		};
+	}
+
+	function installReadAgent(script: {
+		first: CallUsage;
+		afterTool: CallUsage;
+		later?: CallUsage;
+		bills: readonly ("unavailable" | number)[];
+	}): void {
+		setCursorToolSource(() => [readTool]);
+		let sent = 0;
+		let billed = 0;
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: {
+					update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: CallUsage };
+				}) => void;
+				local?: {
+					customTools?: {
+						read?: {
+							execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown>;
+						};
+					};
+				};
+			}) => {
+				sent += 1;
+				if (sent === 1) {
+					options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-1", usage: script.first } });
+					const execute = options.local?.customTools?.read?.execute;
+					if (!execute) throw new Error("expected a read custom tool");
+					const toolResult = execute({ path: "README.org" }, { toolCallId: "call-1" });
+					return {
+						wait: () => toolResult.then(() => {
+							options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-2", usage: script.afterTool } });
+							return { status: "finished" as const, result: "done" };
+						}),
+						cancel: async () => undefined,
+					};
+				}
+				const later = script.later ?? callUsage(0, 0);
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: "call-3", usage: later } });
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return {
+					wait: async () => ({ status: "finished" as const, result: "done" }),
+					cancel: async () => undefined,
+				};
+			}),
+			getUsage: async () => {
+				const bill = script.bills[billed] ?? "unavailable";
+				billed += 1;
+				if (bill === "unavailable") throw new Error("billing unavailable");
+				return {
+					usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+					cost: { rawCostCents: 0, chargedCents: bill },
+					runs: [],
+				};
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+	}
+
+	async function pingThenNotes() {
+		const step = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		const reply = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+			{
+				role: "assistant",
+				content: step.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: step.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+		]), { apiKey: "test-key" }).result();
+		return { step, reply };
+	}
+
+	it("prices the first tool step of a new agent when the turn has no bill", async () => {
+		installReadAgent({
+			first: callUsage(10, 0),
+			afterTool: callUsage(4, 2),
+			bills: ["unavailable"],
+		});
+		const { step } = await pingThenNotes();
+		expect(step.stopReason).toBe("toolUse");
+		expect(step.usage.cost.total, "step 0 cost").toBeCloseTo(0.00003, 8);
+	});
+
+	it("keeps each model call on the assistant message that was open", async () => {
+		installReadAgent({
+			first: callUsage(8, 1),
+			afterTool: callUsage(3, 4),
+			bills: ["unavailable"],
+		});
+		const { step, reply } = await pingThenNotes();
+		expect(step.usage.input).toBe(8);
+		expect(step.usage.output).toBe(1);
+		expect(step.usage.totalTokens).toBe(9);
+		expect(reply.usage.input).toBe(3);
+		expect(reply.usage.output).toBe(4);
+		expect(reply.usage.totalTokens).toBe(7);
+		expect(reply.content).toEqual([{ type: "text", text: "done" }]);
+	});
+
+	it("a later bill replaces a catalog estimate from a turn that could not read one", async () => {
+		installReadAgent({
+			first: callUsage(1_000_000, 0),
+			afterTool: callUsage(10, 1),
+			later: callUsage(1000, 10),
+			bills: ["unavailable", 150],
+		});
+		const { step, reply } = await pingThenNotes();
+		const again = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+			{
+				role: "assistant",
+				content: step.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: step.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{
+				role: "assistant",
+				content: reply.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: reply.usage,
+				stopReason: "stop",
+				timestamp: 4,
+			},
+			{ role: "user", content: "1", timestamp: 5 },
+		]), { apiKey: "test-key" }).result();
+
+		const session = step.usage.cost.total + reply.usage.cost.total + again.usage.cost.total;
+		expect(session, "session footer").toBeCloseTo(1.5, 8);
+		expect(step.usage.input).toBe(1_000_000);
+		expect(step.usage.totalTokens).toBe(1_000_000);
+		expect(reply.usage.input).toBe(10);
+		expect(reply.usage.output).toBe(1);
+		expect(reply.usage.totalTokens).toBe(11);
+		expect(again.usage.cost.totalFromProvider).toBe(true);
+	});
+
+	it("prices cache tokens that are not inside the input count", async () => {
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: {
+					update: { type: "text-delta"; text: string } | {
+						type: "model-call-completed";
+						modelCallId: string;
+						usage: CallUsage;
+					};
+				}) => void;
+			}) => {
+				options.onDelta({
+					update: {
+						type: "model-call-completed",
+						modelCallId: "call-1",
+						usage: callUsage(0, 2, { cacheRead: 5, cacheWrite: 5 }),
+					},
+				});
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return {
+					wait: async () => ({ status: "finished" as const, result: "done" }),
+					cancel: async () => undefined,
+				};
+			}),
+			getUsage: async () => {
+				throw new Error("billing unavailable");
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const message = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		const cost = (15 * 2 + 0.3 * 5 + 3.75 * 5) / 1_000_000;
+		expect(message.usage.cost.total, "cache above input").toBeCloseTo(cost, 8);
+		expect(message.usage.input).toBe(0);
+		expect(message.usage.cacheRead).toBe(5);
+		expect(message.usage.cacheWrite).toBe(5);
+		expect(message.usage.output).toBe(2);
+	});
+
+	it("keeps a lower bill from lowering the charged cents already applied", async () => {
+		const bills = [150, 100, 180];
+		let sent = 0;
+		let billed = 0;
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: {
+					update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: CallUsage };
+				}) => void;
+			}) => {
+				sent += 1;
+				options.onDelta({ update: { type: "model-call-completed", modelCallId: `call-${String(sent)}`, usage: callUsage(10, 0) } });
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return {
+					wait: async () => ({ status: "finished" as const, result: "done" }),
+					cancel: async () => undefined,
+				};
+			}),
+			getUsage: async () => {
+				const chargedCents = bills[billed] ?? 180;
+				billed += 1;
+				return {
+					usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+					cost: { rawCostCents: 0, chargedCents },
+					runs: [],
+				};
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const turns: Array<{ role: "user"; content: string; timestamp: number } | {
+			role: "assistant";
+			content: Awaited<ReturnType<ReturnType<typeof streamCursor>["result"]>>["content"];
+			api: "cursor-sdk";
+			provider: "cursor";
+			model: string;
+			usage: Awaited<ReturnType<ReturnType<typeof streamCursor>["result"]>>["usage"];
+			stopReason: "stop";
+			timestamp: number;
+		}> = [{ role: "user", content: "ping", timestamp: 1 }];
+		const totals: number[] = [];
+		for (const text of ["", "1", "2"]) {
+			if (text) turns.push({ role: "user", content: text, timestamp: turns.length + 1 });
+			const message = await streamCursor(grok47, transcript(turns), { apiKey: "test-key" }).result();
+			totals.push(message.usage.cost.total);
+			turns.push({
+				role: "assistant",
+				content: message.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: message.usage,
+				stopReason: "stop",
+				timestamp: turns.length + 1,
+			});
+		}
+		const session = totals.reduce((sum, value) => sum + value, 0);
+		expect(session, "session footer").toBeCloseTo(1.8, 8);
+	});
+
+	it("replaces the catalog estimate when the provider charge is zero", async () => {
+		let sent = 0;
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: CallUsage } }) => void;
+			}) => {
+				sent += 1;
+				options.onDelta({
+					update: { type: "model-call-completed", modelCallId: `call-${String(sent)}`, usage: callUsage(1_000_000, 0) },
+				});
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return { wait: async () => ({ status: "finished" as const, result: "done" }), cancel: async () => undefined };
+			}),
+			getUsage: async () => ({
+				usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+				cost: { rawCostCents: 0, chargedCents: 0 },
+				runs: [],
+			}),
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const turns: Array<{ role: "user"; content: string; timestamp: number } | {
+			role: "assistant";
+			content: Awaited<ReturnType<ReturnType<typeof streamCursor>["result"]>>["content"];
+			api: "cursor-sdk";
+			provider: "cursor";
+			model: string;
+			usage: Awaited<ReturnType<ReturnType<typeof streamCursor>["result"]>>["usage"];
+			stopReason: "stop";
+			timestamp: number;
+		}> = [{ role: "user", content: "ping", timestamp: 1 }];
+		const totals: number[] = [];
+		for (const text of ["", "again"]) {
+			if (text) turns.push({ role: "user", content: text, timestamp: turns.length + 1 });
+			const message = await streamCursor(grok47, transcript(turns), { apiKey: "test-key" }).result();
+			expect(message.usage.cost.totalFromProvider).toBe(true);
+			totals.push(message.usage.cost.total);
+			turns.push({
+				role: "assistant",
+				content: message.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: message.usage,
+				stopReason: "stop",
+				timestamp: turns.length + 1,
+			});
+		}
+		expect(totals.reduce((sum, value) => sum + value, 0), "session footer").toBeCloseTo(0, 8);
+	});
+
+	it("does not subtract a disposed agent's catalog dollars from the next agent's bill", async () => {
+		const grokB = { ...grok47, id: "grok-4.6" };
+		let sent = 0;
+		let billed = 0;
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: CallUsage } }) => void;
+			}) => {
+				sent += 1;
+				options.onDelta({
+					update: {
+						type: "model-call-completed",
+						modelCallId: `call-${String(sent)}`,
+						usage: sent === 1 ? callUsage(1_000_000, 0) : callUsage(10, 0),
+					},
+				});
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return { wait: async () => ({ status: "finished" as const, result: "done" }), cancel: async () => undefined };
+			}),
+			getUsage: async () => {
+				billed += 1;
+				if (billed === 1) throw new Error("billing unavailable");
+				return {
+					usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+					cost: { rawCostCents: 0, chargedCents: 20 },
+					runs: [],
+				};
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const first = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(first.usage.cost.total, "first agent's catalog estimate").toBeCloseTo(3, 8);
+
+		const second = await streamCursor(grokB, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+			{
+				role: "assistant",
+				content: first.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: first.usage,
+				stopReason: "stop",
+				timestamp: 2,
+			},
+			{ role: "user", content: "two", timestamp: 3 },
+		]), { apiKey: "test-key" }).result();
+		expect(second.usage.cost.total, "next agent's bill").toBeCloseTo(0.2, 8);
+		expect(first.usage.cost.total + second.usage.cost.total, "session footer").toBeCloseTo(3.2, 8);
+	});
+
+	it("keeps an aborted step's catalog estimate when the next bill arrives", async () => {
+		let sent = 0;
+		let billed = 0;
+		let getUsageStarted = false;
+		let releaseFirstBill: (value: unknown) => void = () => undefined;
+		sdk.create.mockResolvedValue({
+			send: vi.fn(async (_text: string, options: {
+				onDelta: (args: { update: { type: "text-delta"; text: string } | { type: "model-call-completed"; modelCallId: string; usage: CallUsage } }) => void;
+			}) => {
+				sent += 1;
+				options.onDelta({
+					update: {
+						type: "model-call-completed",
+						modelCallId: `call-${String(sent)}`,
+						usage: sent === 1 ? callUsage(1_000_000, 0) : callUsage(10, 0),
+					},
+				});
+				options.onDelta({ update: { type: "text-delta", text: "done" } });
+				return { wait: async () => ({ status: "finished" as const, result: "done" }), cancel: async () => undefined };
+			}),
+			getUsage: async () => {
+				billed += 1;
+				if (billed === 1) {
+					getUsageStarted = true;
+					return new Promise((resolve) => {
+						releaseFirstBill = resolve;
+					});
+				}
+				return {
+					usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+					cost: { rawCostCents: 0, chargedCents: 25 },
+					runs: [],
+				};
+			},
+			[Symbol.asyncDispose]: async () => undefined,
+		});
+
+		const controller = new AbortController();
+		const firstResult = streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+		]), { apiKey: "test-key", signal: controller.signal }).result();
+		while (!getUsageStarted) await new Promise((resolve) => setTimeout(resolve, 5));
+		controller.abort();
+		const first = await firstResult;
+		expect(first.stopReason).toBe("aborted");
+		expect(first.usage.cost.total, "aborted step keeps its catalog estimate").toBeCloseTo(3, 8);
+		releaseFirstBill({
+			usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+			cost: { rawCostCents: 0, chargedCents: 20 },
+			runs: [],
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		const second = await streamCursor(grok47, transcript([
+			{ role: "user", content: "ping", timestamp: 1 },
+			{
+				role: "assistant",
+				content: first.content,
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: grok47.id,
+				usage: first.usage,
+				stopReason: "aborted",
+				timestamp: 2,
+			},
+			{ role: "user", content: "two", timestamp: 3 },
+		]), { apiKey: "test-key" }).result();
+		expect(first.usage.cost.total + second.usage.cost.total, "session footer").toBeCloseTo(0.25, 8);
+	});
 });

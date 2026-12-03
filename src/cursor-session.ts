@@ -95,6 +95,8 @@ let stepOpen = false;
 let unwatch: (() => void) | undefined;
 let disposing: Promise<void> | undefined;
 let modelCalls: ModelCallTokens[] = [];
+let usageModel: Model<Api> | undefined;
+let catalogDollarsEmitted = 0;
 let chargedCentsApplied = 0;
 
 type ModelCallTokens = {
@@ -152,6 +154,7 @@ export function setCursorToolSource(source: () => CursorToolSpec[]): void {
 
 export async function resetCursorSession(): Promise<void> {
 	rejectParks("Cursor agent was replaced.");
+	catalogDollarsEmitted = 0;
 	await dispose();
 }
 
@@ -253,6 +256,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			&& continues(turn.messages, active.seen);
 		if (!continuation) {
 			await dispose();
+			usageModel = turn.model;
 			void traceCursorTurn("create-start");
 			live = await createLive(turn.apiKey, selection, specs.length > 0, key, system);
 			void traceCursorTurn("create-end");
@@ -274,7 +278,6 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const message: string | SDKUserMessage = images.length > 0 ? { text, images } : text;
 		const current = openSink(turn);
 		watch(signal);
-		modelCalls = [];
 		void traceCursorTurn("send-start");
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
@@ -554,6 +557,7 @@ function flushParks(): void {
 		});
 	}
 	current.partial.stopReason = "toolUse";
+	settleCalls(current.partial.usage, usageModel);
 	closeSink(current);
 	void traceCursorTurn("close", { reason: "toolUse" });
 	current.stream.push({ type: "done", reason: "toolUse", message: current.partial });
@@ -742,18 +746,22 @@ function startDrive(run: Run, token: number, turn: CursorTurn): void {
 				flushParks();
 				return;
 			}
-			applyModelCalls(current.partial.usage, modelCalls);
-			modelCalls = [];
+			const catalogOnMessage = settleCalls(current.partial.usage, usageModel);
 			const billed = await withMutedSdkOutput(() => live?.agent.getUsage() ?? Promise.resolve(undefined)).catch(() => undefined);
-			if (token !== driveToken || current.closed) return;
-			if (billed?.cost) {
-				const charged = billed.cost.chargedCents;
-				const delta = Math.max(0, charged - chargedCentsApplied);
-				chargedCentsApplied = charged;
-				current.partial.usage.cost.total = delta / 100;
-				current.partial.usage.cost.totalFromProvider = true;
+			if (token !== driveToken || current.closed) {
+				if (!current.closed) catalogDollarsEmitted -= catalogOnMessage;
+				return;
 			}
-			applyCatalogCost(current.partial.usage, turn.model);
+			const charged = billed?.cost?.chargedCents;
+			const zeroCharge = charged === 0 && chargedCentsApplied === 0;
+			if (billed?.cost && charged !== undefined && (charged > chargedCentsApplied || zeroCharge)) {
+				const deltaDollars = (charged - chargedCentsApplied) / 100;
+				chargedCentsApplied = charged;
+				const priorCatalog = catalogDollarsEmitted - catalogOnMessage;
+				current.partial.usage.cost.total = deltaDollars - priorCatalog;
+				current.partial.usage.cost.totalFromProvider = true;
+				catalogDollarsEmitted = 0;
+			}
 			if (!current.sawText && result.result) {
 				current.blocks.appendText(result.result);
 				current.sawText = true;
@@ -812,7 +820,9 @@ async function dispose(): Promise<void> {
 	held.text = "";
 	clearHeldThinking();
 	modelCalls = [];
+	usageModel = undefined;
 	chargedCentsApplied = 0;
+	catalogDollarsEmitted = 0;
 	driveToken += 1;
 	unwatch?.();
 	unwatch = undefined;
@@ -857,6 +867,7 @@ function fail(turn: CursorTurn, message: string): void {
 
 function finishAborted(current: Sink): void {
 	if (current.closed) return;
+	settleCalls(current.partial.usage, usageModel);
 	current.partial.stopReason = "aborted";
 	current.partial.errorMessage = ABORTED;
 	closeSink(current);
@@ -866,6 +877,7 @@ function finishAborted(current: Sink): void {
 
 function finishError(current: Sink, message: string): void {
 	if (current.closed) return;
+	settleCalls(current.partial.usage, usageModel);
 	current.partial.stopReason = "error";
 	current.partial.errorMessage = message;
 	closeSink(current);
@@ -934,8 +946,8 @@ function applyModelCalls(usage: Usage, calls: readonly ModelCallTokens[]): void 
 	usage.output = output;
 	usage.cacheRead = cacheRead;
 	usage.cacheWrite = cacheWrite;
-	// Pi sums the fields above for the footer. Context percentage reads totalTokens
-	// from the last assistant message, so that field stays the latest call.
+	// Pi sums these fields across assistant messages for the footer.
+	// Context percentage reads totalTokens, so it stays this message's latest call.
 	usage.totalTokens = last.inputTokens + last.outputTokens;
 	if (sawReasoning) usage.reasoning = reasoning;
 }
@@ -952,10 +964,21 @@ function splitModelCall(call: ModelCallTokens): {
 	return {
 		input: cacheFits ? call.inputTokens - cache : call.inputTokens,
 		output: call.outputTokens,
-		cacheRead: cacheFits ? call.cacheReadTokens : 0,
-		cacheWrite: cacheFits ? call.cacheWriteTokens : 0,
+		cacheRead: call.cacheReadTokens,
+		cacheWrite: call.cacheWriteTokens,
 		...(call.reasoningTokens !== undefined ? { reasoning: call.reasoningTokens } : {}),
 	};
+}
+
+function settleCalls(usage: Usage, model: Model<Api> | undefined): number {
+	if (modelCalls.length === 0) return 0;
+	applyModelCalls(usage, modelCalls);
+	modelCalls = [];
+	if (!model) return 0;
+	applyCatalogCost(usage, model);
+	if (usage.cost.totalFromProvider) return 0;
+	catalogDollarsEmitted += usage.cost.total;
+	return usage.cost.total;
 }
 
 class OpenBlocks {

@@ -1,16 +1,16 @@
 # Count every model call
 
-Count every model call puts each model call in a tool turn on the final reply's input, output, cache, and cost. `totalTokens` on that reply stays the latest call, which is the figure the context percentage uses.
+Each model call is recorded on the assistant message that was open when it finished. The tool step carries the calls from before the tool. The reply after the tool result carries the later calls. `totalTokens` on a message is that message's latest call, which is the figure the context percentage uses.
 
 ## Sub-features
 
-- `usage-sum` makes the final reply's input, output, and cache add up to more than its `totalTokens`.
-- `usage-once` keeps that same total when every assistant message in the turn is added, so tool-round messages are not counted a second time.
+- `usage-on-message` puts each call on the assistant message that was open for it, including the tool step.
+- `usage-once` counts those calls once when every assistant message is added.
 
 ## How to get to it (user POV)
 
 - Run `pi -e <repo> --model cursor/grok-4.6 --tools read` and ask it to read a file in the current directory, then reply with the file's text.
-- In an interactive session with `read` enabled, ask the same question and read the footer after the reply. The token counters and the dollar figure include the tool round. The context percentage still follows the latest call.
+- In an interactive session with `read` enabled, ask the same question and read the footer after the reply. The token counters include the tool step and the reply. The context percentage still follows the latest call on the latest message.
 
 ## Driving it with verify.sh
 
@@ -21,13 +21,14 @@ Preconditions:
 
 - **Ask for the file.** Run `.agents/skills/verify/verify.sh usage`. The command exits 0.
 - **See the tool finish.** `evidence/usage/events.jsonl` contains a `tool_execution_end` event with `toolName` `read` and `isError` false, and the last assistant text contains `verify-marker`.
-- **See every call in the final reply.** The last assistant `message_end` has `stopReason` `stop`. Its `input + output + cacheRead + cacheWrite` is greater than its `totalTokens`, and `totalTokens` is greater than 0. An earlier assistant `message_end` has `stopReason` `toolUse`.
-- **See the calls once.** Adding `input + output + cacheRead + cacheWrite` across every assistant `message_end` equals that final sum. `usage.cost.total` is a number no greater than 5.
+- **See the tool step.** An assistant `message_end` has `stopReason` `toolUse`. Its `input + output + cacheRead + cacheWrite` is greater than 0, and its `totalTokens` is greater than 0.
+- **See the reply.** The last assistant `message_end` has `stopReason` `stop`. Its component sum is greater than 0. Its `totalTokens` is greater than 0 and less than the component sum across every assistant message.
+- **See the calls once.** The component sum across every assistant `message_end` is greater than the final message alone. The sum of `usage.cost.total` across those messages is a number no greater than 5.
 
 ## Gotchas
 
-- A reply that never calls `read` is one model call. The component sum then equals `totalTokens`, and this feature fails. Do not drop the inequality because the marker text looks right.
-- `totalTokens` is the context figure. Do not assert that it equals the component sum. That equality is the old bug, where only the latest call was kept.
-- Tool-round messages stay at zero usage. Their calls are included in the final reply. Stamping those messages as well makes the all-message sum larger than the final reply, and this feature fails.
-- When Cursor returns `chargedCents`, `cost.total` is that bill rather than the catalog product of the summed tokens. The drive checks that a cost is present and is at most $5. It does not recompute the catalog rate.
+- A reply that never calls `read` has no tool step. This feature fails. Do not drop the tool-step check because the marker text looks right.
+- `totalTokens` is the latest call on that message. Do not require the final message's component sum to exceed its `totalTokens`. One call on that message makes them equal when cache fits inside the input.
+- The tool step's calls stay on the tool step. Folding them into the final reply, or leaving the tool step at zero, makes the all-message sum equal the final message, and this feature fails.
+- When Cursor returns `chargedCents`, the footer is that bill rather than the catalog product of the tokens. The drive checks that the summed cost is present and is at most $5. It does not recompute the catalog rate.
 - This drive bills one tool turn. Do not run it after a drive whose reported cost already exceeded $5.

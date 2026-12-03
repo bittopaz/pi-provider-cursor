@@ -5,6 +5,9 @@
 ### Fixed
 
 - Fixed a turn staying on Working when Cursor lists a tool call that never starts beside one that does. The calls that parked are delivered after 8 seconds, which is longer than the gap a later call in that step has taken to start. `step-completed` does not arrive until those calls finish.
+- Fixed the footer dollar total when Cursor reports a bill. The bill replaces catalog prices already on screen, and a charge of zero does too. A missing cost leaves the catalog estimate. Charged cents only move up. A new agent starts from zero. An aborted step that was already shown stays counted, so the next bill replaces it.
+- Fixed a tool step that recorded its tokens and showed $0, and a turn that kept every call on the final message. Each assistant message records the calls since the previous one and is priced after the agent is created. Its context total stays that message's latest call.
+- Fixed cache tokens that do not fit in the input count being dropped. Those tokens stay on the message and are priced at the cache rates.
 
 ## [0.0.6] - 2026-12-02
 
