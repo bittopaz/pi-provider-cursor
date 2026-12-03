@@ -14,7 +14,7 @@ For one run, load it without installing.
 pi -e git:github.com/bittopaz/pi-provider-cursor
 ```
 
-Append `@v0.0.6` to that address to pin this release. In a checkout of this repo, run `pi -e .`.
+Append `@v0.0.7` to that address to pin this release. In a checkout of this repo, run `pi -e .`.
 
 ## Choose a model
 
