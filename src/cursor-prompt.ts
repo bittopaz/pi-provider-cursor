@@ -92,15 +92,84 @@ export function cursorPendingUserText(messages: readonly Message[]): string {
 	return parts.join("\n\n");
 }
 
-export function buildCursorPrompt(messages: readonly Message[]): string {
-	const parts: string[] = [];
+const REPLAY_CHARS_PER_TOKEN = 2;
+
+export function cursorReplayBudgetChars(contextWindow: number, maxOutputTokens: number): number {
+	if (contextWindow <= 0) return Number.POSITIVE_INFINITY;
+	const inputTokens = contextWindow > maxOutputTokens ? contextWindow - maxOutputTokens : contextWindow;
+	return inputTokens * REPLAY_CHARS_PER_TOKEN;
+}
+
+type ReplayBlock = {
+	role: "user" | "assistant" | "tool";
+	text: string;
+};
+
+function replayRole(message: UserMessage | AssistantMessage | ToolResultMessage): ReplayBlock["role"] {
+	switch (message.role) {
+		case "user":
+			return "user";
+		case "assistant":
+			return "assistant";
+		case "toolResult":
+			return "tool";
+		default: {
+			const unreachable: never = message;
+			return unreachable;
+		}
+	}
+}
+
+function replayBlocks(messages: readonly Message[]): { system: string; blocks: ReplayBlock[] } {
 	const system = getCurrentSystemPrompt(messages).trim();
-	if (system) parts.push(system);
+	const blocks: ReplayBlock[] = [];
 	for (const message of messages) {
 		if (message.role === "system") continue;
 		const text = messageText(message).trim();
 		if (!text) continue;
-		parts.push(`${roleLabel(message)}\n${text}`);
+		blocks.push({ role: replayRole(message), text: `${roleLabel(message)}\n${text}` });
 	}
+	return { system, blocks };
+}
+
+function joinReplay(system: string, blocks: readonly ReplayBlock[]): string {
+	const parts: string[] = [];
+	if (system.length > 0) parts.push(system);
+	for (const block of blocks) parts.push(block.text);
 	return parts.join("\n\n");
+}
+
+function lastUserBlock(blocks: readonly ReplayBlock[]): number {
+	for (let index = blocks.length - 1; index >= 0; index -= 1) {
+		const block = blocks[index];
+		if (block?.role === "user") return index;
+	}
+	return blocks.length - 1;
+}
+
+function replayLength(system: string, blocks: readonly ReplayBlock[], start: number): number {
+	let length = system.length;
+	for (let index = start; index < blocks.length; index += 1) {
+		const block = blocks[index];
+		if (!block) continue;
+		if (length > 0) length += 2;
+		length += block.text.length;
+	}
+	return length;
+}
+
+function fitReplay(system: string, blocks: readonly ReplayBlock[], maxChars: number): string {
+	if (blocks.length === 0) return system;
+	const requiredAt = lastUserBlock(blocks);
+	let start = 0;
+	while (start < requiredAt && replayLength(system, blocks, start) > maxChars) start += 1;
+	if (replayLength(system, blocks, start) <= maxChars) return joinReplay(system, blocks.slice(start));
+	return joinReplay("", blocks.slice(requiredAt));
+}
+
+export function buildCursorPrompt(messages: readonly Message[], maxChars?: number): string {
+	const { system, blocks } = replayBlocks(messages);
+	const full = joinReplay(system, blocks);
+	if (maxChars === undefined || !Number.isFinite(maxChars) || full.length <= maxChars) return full;
+	return fitReplay(system, blocks, maxChars);
 }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a new question being ignored when a fresh agent replays a transcript longer than the context window. The replay drops the oldest turns until the latest user text fits, because a head cut was leaving the model on an older task.
+
 ## [0.0.7] - 2026-12-03
 
 ### Fixed

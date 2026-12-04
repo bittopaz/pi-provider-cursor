@@ -23,6 +23,7 @@ vi.mock("@cursor/sdk", () => ({
 	},
 }));
 
+import { cursorReplayBudgetChars } from "../src/cursor-prompt.js";
 import { resetCursorSession, setCursorToolSource, streamCursor } from "../src/cursor-provider.js";
 
 describe("streamCursor", () => {
@@ -68,6 +69,28 @@ describe("streamCursor", () => {
 			model: { id: "test-model" },
 			local: { fs: { kind: "empty-fs" } },
 		});
+	});
+
+	it("keeps the latest user text when the replay is longer than the context window", async () => {
+		const send = vi.fn(async (text: string) => ({
+			wait: async () => ({ status: "finished", result: "ok" }),
+			cancel: async () => undefined,
+		}));
+		finishedAgent(send);
+		const tight = { ...model, contextWindow: 80, maxTokens: 20 };
+		const question = "shadcn-4.24.1 adopt ui-sdk";
+		const message = await streamCursor(tight, transcript([
+			{ role: "user", content: `OLD-getByLabel-failure ${"x".repeat(4000)}`, timestamp: 1 },
+			assistant("still failing"),
+			{ role: "user", content: question, timestamp: 2 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		const text = String(send.mock.calls[0]?.[0]);
+		const budget = cursorReplayBudgetChars(tight.contextWindow, tight.maxTokens);
+		expect(text).toContain(question);
+		expect(text.length).toBeLessThanOrEqual(budget);
+		expect(text).not.toContain("OLD-getByLabel-failure");
 	});
 
 	it("puts Pi's instructions in the user message", async () => {

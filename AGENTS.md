@@ -32,7 +32,7 @@ Keep one agent only while all of these stay true:
 
 Otherwise dispose that agent and send the transcript again.
 
-The first send is the transcript from `buildCursorPrompt`. Later sends are the new user text only.
+The first send is the transcript from `buildCursorPrompt`. When that transcript is longer than the context window minus the output reserve, drop the oldest turns until it fits, and keep the latest user text. Later sends are the new user text only.
 
 Leave thinking text out of a transcript sent again. Write each past tool call as `The <name> tool already ran with <json>.` Use the tool name and `JSON.stringify` of its arguments. Do not write `[tool name]` lines. Prefix an error tool result with `Error: `.
 

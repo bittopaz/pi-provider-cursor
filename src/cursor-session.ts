@@ -35,7 +35,7 @@ import { logCursorToolArgs } from "./cursor-tool-args-debug.js";
 import { traceCursorTurn } from "./cursor-turn-trace.js";
 import { cursorToolResultText } from "./cursor-tool-result.js";
 import { withMutedSdkOutput } from "./cursor-output.js";
-import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages } from "./cursor-prompt.js";
+import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages, cursorReplayBudgetChars } from "./cursor-prompt.js";
 
 const ABORTED = "Cursor request was aborted.";
 
@@ -265,7 +265,9 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		if (!agent) return;
 
 		const pending = turn.messages.slice(agent.seen.length);
-		const prompt = continuation ? cursorPendingUserText(pending) : buildCursorPrompt(turn.messages);
+		const prompt = continuation
+			? cursorPendingUserText(pending)
+			: buildCursorPrompt(turn.messages, cursorReplayBudgetChars(turn.model.contextWindow, turn.model.maxTokens));
 		if (continuation && prompt.trim() === "") {
 			fail(turn, "Cursor has no new user text.");
 			return;
