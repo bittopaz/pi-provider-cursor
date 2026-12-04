@@ -36,6 +36,14 @@ const waitAt = callback.indexOf("if (stepOpen && !announcedSetParked(pending)) r
 const clearAt = callback.indexOf("expectedToolCount = undefined");
 has("timer", waitAt >= 0 && clearAt >= 0 && waitAt < clearAt);
 
+const stall = bodyOf("function armStall(): void");
+has(
+  "stall",
+  schedule.includes("armStall()") &&
+    stall.includes("if (pending.length === 0 || !stepOpen || announcedSetParked(pending)) return;") &&
+    stall.includes("flushParks()"),
+);
+
 const update = bodyOf("function applyUpdate");
 const started = update.indexOf('update.type === "step-started"');
 const completed = update.indexOf('update.type === "step-completed"');

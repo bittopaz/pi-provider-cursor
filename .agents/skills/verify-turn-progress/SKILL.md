@@ -59,7 +59,7 @@ Move the sync commit below only after you have reread the covered functions at t
 
 ## Coverage
 
-Sync commit: `2eee6dd27bdf22a33570290820b8b6aec50a9ca1`
+Sync commit: `451bdc6c48985ca3239916e0d0be26aaf2bc2f40`
 
 | Action | Code |
 | --- | --- |
@@ -74,7 +74,7 @@ Sync commit: `2eee6dd27bdf22a33570290820b8b6aec50a9ca1`
 | `FollowReply`, `FollowFails` | the follow-up `startDrive` |
 | `Abort` | `watch`, the park abort listener, or `signal.aborted` |
 
-`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path where the announced set is still short. While a Cursor step is open that callback returns for a short set and does not deliver. `DeliverFullWhileOpen` is that same callback delivering a full announced set while the step is still open, after the quiet gap. The SDK sends `step-completed` only after those tools finish, so a full set that waits for `step-completed` never leaves Working. `TurnProgressBrokenOpen.cfg` is that wait. A short set may stay parked while the step is open. That wait is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
+`QuietFlushesShort` is `expectedToolCount = undefined` before `flushParks()` in the timer callback, on the path where the announced set is still short. While a Cursor step is open that callback returns for a short set and does not deliver. `DeliverFullWhileOpen` is that same callback delivering a full announced set while the step is still open, after the quiet gap. The SDK sends `step-completed` only after those tools finish, so a full set that waits for `step-completed` never leaves Working. `TurnProgressBrokenOpen.cfg` is that wait. The 8s stall can deliver a short set while the step is open. That timer is outside this model. The quiet-timer guard is the `same-step-tools` check. `ResolveBeforeSteer` is the `resolvePark` loop before `await planSteer`.
 
 ## Bounds and assumptions
 

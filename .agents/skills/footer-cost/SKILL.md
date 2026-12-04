@@ -21,6 +21,8 @@ The command runs `footer.test.ts` through this repo's Vitest. A pass means each 
 
 ## What a failure means
 
+Sync commit: `451bdc6c48985ca3239916e0d0be26aaf2bc2f40`. The check was last edited in `4247eea`. No later commit changes the footer arithmetic.
+
 The failure names the shape and the call. The expected dollars are the rate product above, not a call to `splitModelCall`.
 
 - One reply disagrees. Read `splitModelCall` and `applyCatalogCost`. Input should drop by the cache only because the cache fits.

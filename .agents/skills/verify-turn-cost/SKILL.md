@@ -21,6 +21,8 @@ The command runs `turn-cost.test.ts` through this repo's Vitest. A pass means th
 
 ## What a failure means
 
+Sync commit: `451bdc6c48985ca3239916e0d0be26aaf2bc2f40`. The check was last edited in `4247eea`. No later commit changes this accounting.
+
 The failure names the footer or the message field. Replay that turn through `streamCursor`. Each call is one `model-call-completed` update.
 
 - The first tool step is $0. `dispose` cleared `usageModel`, and the create path did not set it back before the tool step. `flushParks` must call `settleCalls` with `usageModel`.

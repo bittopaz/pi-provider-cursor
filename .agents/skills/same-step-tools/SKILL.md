@@ -54,17 +54,18 @@ Move the sync commit below only after you have reread the covered functions at t
 
 ## Coverage
 
-Sync commit: `2eee6dd27bdf22a33570290820b8b6aec50a9ca1`
+Sync commit: `451bdc6c48985ca3239916e0d0be26aaf2bc2f40`
 
 | Action | Code |
 | --- | --- |
 | `StepStart` | `applyUpdate` on `step-started`, then `clearFlushTimer` |
 | `Execute` | `customTools` `execute`, then `scheduleFlush` |
 | `TimerFire` | the `FLUSH_QUIET_MS` callback in `scheduleFlush` |
+| `StallFire` | the `FLUSH_STALL_MS` callback in `armStall`, then `flushParks` for a short set |
 | `StepComplete` | `applyUpdate` on `step-completed`, then `flushParks` when calls are parked |
 | `LateExecute` | `execute` after `flushParks` has set `sink.closed` |
 
-`TimerWaitsForStep` is the short-set return while `stepOpen` is true, in `scheduleFlush` and at the start of the quiet-timer callback. `step-started` calls `scheduleFlush`, which clears that timer for a short set. A full announced set is delivered by that timer while the step is open. That delivery is outside this model.
+`TimerWaitsForStep` is the short-set return while `stepOpen` is true, in `scheduleFlush` and at the start of the quiet-timer callback. `step-started` calls `scheduleFlush`, which clears that timer for a short set. `QuietWaits` is that 100ms timer. The 8s stall may still deliver a short set while the step is open. A full announced set is delivered by the quiet timer while the step is open. That full-set delivery is outside this model.
 
 ## Bounds and assumptions
 

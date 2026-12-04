@@ -1,8 +1,9 @@
 export const title = "A tool call stays with the open step";
 
 export const state = (v) => {
+  if (v.quietDelivered) return "Quiet timer delivered a short set";
   if (v.rejected > 0 && v.step === "open") return "Open step, call rejected";
-  if (v.delivered > 0 && v.step === "open") return "Open step, calls already delivered";
+  if (v.delivered > 0 && v.step === "open") return "Stall delivered while the step is open";
   if (v.step === "done" && v.delivered > 0) return "Step completed, calls delivered";
   if (v.step === "done") return "Step completed";
   if (v.closed) return "Step closed";
@@ -14,7 +15,7 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
-  if (v.step === "open" && (v.delivered > 0 || v.rejected > 0)) return "Dropped";
+  if (v.quietDelivered) return "Dropped";
   if (v.step === "done" || v.closed) return "Closed";
   return "Open";
 };
@@ -30,6 +31,7 @@ const labels = {
   Execute: "tool execute",
   LateExecute: "execute after delivery",
   TimerFire: "quiet timer",
+  StallFire: "8s stall",
   StepComplete: "step-completed",
   Done: "step finished",
 };
