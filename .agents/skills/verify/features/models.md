@@ -9,8 +9,7 @@ List Cursor models prints the Cursor rows Pi can select, including context size,
 
 ## How to get to it (user POV)
 
-- Run `pi -e <repo> --list-models cursor/`.
-- In the interactive model picker, choose the Cursor provider.
+- Run `pi -e <repo> --list-models cursor/`. The interactive model picker is a different path: opening it refreshes catalogs from the network when `PI_OFFLINE` is unset. This drive does not open the picker.
 
 ## Driving it with verify.sh
 
@@ -27,6 +26,6 @@ Preconditions:
 ## Gotchas
 
 - `--list-models` reads the saved catalog. It does not refresh from Cursor. A stale or missing `cursor-sdk-model-list.json` cannot be repaired by listing again.
-- A saved list copied without the matching API key publishes the fallback row. Doctor treats that as a failure when prepare selected `catalog=remembered`. The fallback row also appears when the saved list is missing, fails its version or key-fingerprint check, is not a valid model list, or when a live refresh returns no models.
+- A saved list copied without the matching API key publishes the fallback row. Doctor treats that as a failure when prepare selected `catalog=remembered`. The fallback row also appears when the saved list is missing, fails its version or key-fingerprint check, is not a valid model list, or when a live refresh returns no models. That empty live result is not written back, so the next `--list-models` still reads the old file. A live list that throws, with a valid saved file, republishes the saved rows instead.
 - Extra model ids are allowed. A known id with a different context value is a failure.
 - Thinking `yes` or `no` follows the saved catalog, except the fallback row, which is thinking `no`.

@@ -20,11 +20,11 @@ Preconditions:
 
 - **Send both prompts.** Run `.agents/skills/verify/verify.sh continue`. The command exits 0.
 - **See both user messages.** `evidence/continue/events.jsonl` records `The code word is amber.` and then `Reply with the code word only.` as user messages, in that order.
-- **See the second reply.** There are two assistant replies. The second assistant text contains `amber`. The last assistant `message_end` has provider `cursor`, model `grok-4.6`, `stopReason` `stop`, and the last `agent_settled` has `aborted` false.
-- **See reuse, not replay.** The second turn's `usage` has a smaller `input` than the first turn's and a nonzero `cacheRead`. A transcript replay would send the whole exchange again and show the large `input` a second time. Without this check, the feature would also pass when the provider silently re-sends the full transcript. The drive also prints the second turn's prompt-cache hit rate (`cacheRead / (cacheRead + input)`) as `hit=<pct>` in `meta.txt`. The rate is informational, not asserted: the fixture prompt is small, so the percentage moves with how much of the shared prefix is already warm server-side.
+- **See the second reply.** There are at least two assistant replies. The last assistant text contains `amber` and is at most 200 characters. The last assistant `message_end` has provider `cursor`, model `grok-4.6`, `stopReason` `stop`, and the last `agent_settled` has `aborted` false.
+- **See reuse, not replay.** The second turn's published `input` is smaller than the first turn's and `cacheRead` is nonzero. Published `input` already subtracts cache tokens that fit inside the input count, so this pair is the harness signal for one live agent, not a proof that every full replay would show a large `input`. The drive also prints the second turn's prompt-cache hit rate (`cacheRead / (cacheRead + input)`) as `hit=<pct>` in `meta.txt`. The rate is informational, not asserted.
 
 ## Gotchas
 
-- `--no-session` means a later Pi process does not resume this exchange. The second message has to be in the same process. A new process is a different feature and is not a pass for this one.
+- A new process has no live Cursor agent, so it replays the transcript. `--no-session` only keeps Pi from writing a session file. The second message has to be in the same process.
 - This drive bills two completions. Do not run it after a drive whose reported cost already exceeded $5.
 - The first reply does not need to contain `amber`. The second reply does.
