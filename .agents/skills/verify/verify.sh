@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated Pi print-mode harness for the cursor provider extension.
-# Usage: verify.sh <prepare|doctor|models|reply|thinking|fast|tool|toolext|emptyargs|continue|usage|sidereq|cleanup>
+# Usage: verify.sh <prepare|doctor|models|reply|thinking|fast|tool|toolext|emptyargs|partialargs|continue|usage|sidereq|cleanup>
 # Set VERIFY_RUN_ID to share one run across subcommands.
 set -euo pipefail
 umask 077
@@ -32,7 +32,7 @@ PI_COMMON=(
 )
 
 usage() {
-  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|thinking|fast|tool|toolext|emptyargs|continue|usage|sidereq|cleanup>" >&2
+  echo "Usage: VERIFY_RUN_ID=<id> $0 <prepare|doctor|models|reply|thinking|fast|tool|toolext|emptyargs|partialargs|continue|usage|sidereq|cleanup>" >&2
   exit 2
 }
 
@@ -469,6 +469,67 @@ else:
 PY
 }
 
+partialargs() {
+  load_env
+  doctor >/dev/null
+  rm -f "$SCRATCH_DIR/sample-partial.txt"
+  local out="$EVIDENCE_DIR/partialargs/events.jsonl"
+  local err="$EVIDENCE_DIR/partialargs/stderr.txt"
+  local args="$EVIDENCE_DIR/partialargs/tool-args.jsonl"
+  mkdir -p "$EVIDENCE_DIR/partialargs"
+  local status=0
+  export PI_CURSOR_TOOL_ARGS_DEBUG=1
+  export PI_CURSOR_TOOL_ARGS_DEBUG_FILE="$args"
+  run_pi "$out" "$err" \
+    pi "${PI_COMMON[@]}" --tools write --model cursor/grok-4.6 --thinking off -p -- \
+    "Call the write tool once with only the path parameter, omitting the content parameter: path is sample-partial.txt, and do not pass content. If that call is rejected, call the tool again with both parameters inside the arguments object, content being the single line hello-partial, and report the rejection." || status=$?
+  unset PI_CURSOR_TOOL_ARGS_DEBUG PI_CURSOR_TOOL_ARGS_DEBUG_FILE
+  echo "exit=$status" | tee "$EVIDENCE_DIR/partialargs/meta.txt"
+  if [[ "$status" -ne 0 ]]; then
+    cat "$err" >&2
+    exit "$status"
+  fi
+  python3 - "$out" "$SCRATCH_DIR" "$args" <<'PY' | tee -a "$EVIDENCE_DIR/partialargs/meta.txt"
+import json, os, sys
+
+rows_events, scratch, argslog = sys.argv[1:]
+rows = [json.loads(line) for line in open(rows_events) if line.strip()]
+session_cwd = next((row.get("cwd") for row in rows if row.get("type") == "session"), "")
+if os.path.realpath(session_cwd or "") != os.path.realpath(scratch):
+    raise SystemExit("partialargs run cwd is not the scratch dir")
+assistants = [
+    row["message"] for row in rows
+    if row.get("type") == "message_end" and row.get("message", {}).get("role") == "assistant"
+]
+if not assistants:
+    raise SystemExit("no assistant message")
+last = assistants[-1]
+if last.get("provider") != "cursor" or last.get("model") != "grok-4.6":
+    raise SystemExit(f"wrong provider or model: {last.get('provider')}/{last.get('model')}")
+if last.get("stopReason") != "stop":
+    raise SystemExit(f"last stopReason is {last.get('stopReason')}")
+failed = [row for row in rows if row.get("type") == "tool_execution_end" and row.get("isError")]
+if failed:
+    raise SystemExit(f"a tool call failed in the transcript: {failed[-1].get('toolName')}")
+settled = [row for row in rows if row.get("type") == "agent_settled"]
+if not settled or settled[-1].get("aborted") is not False:
+    raise SystemExit("run did not settle cleanly")
+target = os.path.join(scratch, "sample-partial.txt")
+if not os.path.isfile(target) or not open(target).read().startswith("hello-partial"):
+    raise SystemExit("the corrected write call did not land in the scratch dir")
+rejected = 0
+if os.path.exists(argslog):
+    with open(argslog) as f:
+        rejected = sum(1 for line in f if line.strip() and json.loads(line).get("rejected") is True)
+print("partialargs: stopReason=stop no-failed-tool file-written")
+print(f"rejected-lines={rejected}")
+if rejected:
+    print("the model omitted a required parameter and the provider rejected it in place")
+else:
+    print("the model never omitted a required parameter; the rejection path was not exercised this run")
+PY
+}
+
 reply() {
   load_env
   doctor >/dev/null
@@ -789,6 +850,7 @@ case "$cmd" in
   tool) tool ;;
   toolext) toolext ;;
   emptyargs) emptyargs ;;
+  partialargs) partialargs ;;
   continue) continue_run ;;
   usage) usage_run ;;
   sidereq) sidereq ;;
