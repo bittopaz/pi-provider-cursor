@@ -424,19 +424,26 @@ describe("streamCursor", () => {
 		expect(message.content).toContainEqual({ type: "toolCall", id: "call-free", name: "echo", arguments: {} });
 	});
 
-	it("parks a call that carries some arguments even when a required field is missing", async () => {
+	it("answers a call that carries fields but misses a required one without delivering it", async () => {
 		setCursorToolSource(() => [{
 			name: "grep",
 			description: "Search file contents",
 			inputSchema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] },
 		}]);
+		let toolResult: Promise<unknown> | undefined;
 		const send = vi.fn(async (_text: string, options: {
 			local?: { customTools?: { grep?: { execute: (args: Record<string, unknown>, context: { toolCallId: string }) => Promise<unknown> } } };
 		}) => {
 			const execute = options.local?.customTools?.grep?.execute;
 			if (!execute) throw new Error("expected a grep custom tool");
-			execute({ path: "." }, { toolCallId: "call-partial" });
-			return { wait: () => new Promise<never>(() => undefined), cancel: async () => undefined };
+			toolResult = execute({ path: "." }, { toolCallId: "call-partial" });
+			return {
+				wait: () => toolResult?.then(
+					(result) => ({ status: "finished" as const, result: `saw ${JSON.stringify(result)}` }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
 		});
 		finishedAgent(send);
 
@@ -444,8 +451,13 @@ describe("streamCursor", () => {
 			{ role: "user", content: "search", timestamp: 1 },
 		]), { apiKey: "test-key" }).result();
 
-		expect(message.stopReason).toBe("toolUse");
-		expect(message.content).toContainEqual({ type: "toolCall", id: "call-partial", name: "grep", arguments: { path: "." } });
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: expect.stringContaining("saw") }]);
+		const result = await toolResult;
+		expect(result).toMatchObject({ isError: true });
+		expect(JSON.stringify(result)).toContain(
+			"The grep tool call is missing required parameter: pattern. Call it again with every required parameter inside the arguments object.",
+		);
 	});
 
 	it("keeps a parked call answering a redelivery that arrives with empty arguments", async () => {

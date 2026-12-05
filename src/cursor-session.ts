@@ -315,16 +315,29 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 	}
 }
 
-// The model sometimes nests a tool's parameters beside the tool name instead of inside the
-// arguments object, and Cursor then delivers an empty argument map. Such a call cannot pass
-// Pi's schema, so it is answered directly and never parks.
-function emptyMissingRequired(spec: CursorToolSpec, args: Record<string, SDKJsonValue>): string[] | undefined {
-	// A degenerate delivery, such as null, carries no fields, the same as an empty map.
-	if (args !== null && typeof args === "object" && Object.keys(args).length > 0) return undefined;
+// A call whose translated Pi arguments miss a required field never parks. An empty
+// delivery keeps the misnesting error. The check runs after translation, so an edit
+// whose hunks supply the path still parks.
+function rejectionForMissingRequired(spec: CursorToolSpec, args: Record<string, SDKJsonValue>): string | undefined {
 	const required = spec.inputSchema?.required;
 	if (!Array.isArray(required)) return undefined;
-	const missing = required.filter((field): field is string => typeof field === "string");
-	return missing.length > 0 ? missing : undefined;
+	const fields: string[] = [];
+	const seen = new Set<string>();
+	for (const field of required) {
+		if (typeof field !== "string" || seen.has(field)) continue;
+		seen.add(field);
+		fields.push(field);
+	}
+	if (fields.length === 0) return undefined;
+	// A delivery that is not an object, such as null, translates to one empty record.
+	const records = args === null || typeof args !== "object" ? [{}] : piToolCalls(spec.name, args);
+	const missing = fields.filter((field) => records.some((record) => record[field] === undefined));
+	if (missing.length === 0) return undefined;
+	const carriesFields = args !== null && typeof args === "object" && !Array.isArray(args) && Object.keys(args).length > 0;
+	if (!carriesFields) {
+		return `The ${spec.name} tool call arrived with no arguments. It requires ${missing.join(", ")}. Send the tool's parameters inside the arguments object of the tool call, not as fields beside the tool name.`;
+	}
+	return `The ${spec.name} tool call is missing required parameter${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}. Call it again with every required parameter inside the arguments object.`;
 }
 
 function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | undefined): Record<string, SDKCustomTool> {
@@ -350,8 +363,8 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 					rejectResult = reject;
 				});
 				promise.catch(() => undefined);
-				const missing = emptyMissingRequired(spec, args);
-				if (missing) {
+				const rejectedText = rejectionForMissingRequired(spec, args);
+				if (rejectedText) {
 					// The rejection answers the call even after its step delivered, so the model
 					// learns the real defect instead of a lateness it cannot act on.
 					const rejectId = namedId ?? randomUUID();
@@ -365,7 +378,7 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 					resolveResult({
 						content: [{
 							type: "text",
-							text: `The ${spec.name} tool call arrived with no arguments. It requires ${missing.join(", ")}. Send the tool's parameters inside the arguments object of the tool call, not as fields beside the tool name.`,
+							text: rejectedText,
 						}],
 						isError: true,
 					});
