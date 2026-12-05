@@ -95,6 +95,10 @@ let expectedToolCount: number | undefined;
 // redelivery of a rejected id counts once. step-started clears it, so a rejection never
 // shortens a later step's set.
 const rejectedIds = new Set<string>();
+// Ids answered with the rejection error, for the life of the agent. A repeated empty
+// delivery of an answered id returns the same error and counts toward no set, so a
+// redelivery after its step ended cannot cut a later step's set.
+const answeredIds = new Set<string>();
 let stepOpen = false;
 let unwatch: (() => void) | undefined;
 let disposing: Promise<void> | undefined;
@@ -315,7 +319,8 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 // arguments object, and Cursor then delivers an empty argument map. Such a call cannot pass
 // Pi's schema, so it is answered directly and never parks.
 function emptyMissingRequired(spec: CursorToolSpec, args: Record<string, SDKJsonValue>): string[] | undefined {
-	if (Object.keys(args).length > 0) return undefined;
+	// A degenerate delivery, such as null, carries no fields, the same as an empty map.
+	if (args !== null && typeof args === "object" && Object.keys(args).length > 0) return undefined;
 	const required = spec.inputSchema?.required;
 	if (!Array.isArray(required)) return undefined;
 	const missing = required.filter((field): field is string => typeof field === "string");
@@ -345,19 +350,17 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 					rejectResult = reject;
 				});
 				promise.catch(() => undefined);
-				if (!sink || sink.closed) {
-					void traceCursorTurn("execute", { name: spec.name, late: true });
-					resolveResult({
-						content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
-						isError: true,
-					});
-					return promise;
-				}
 				const missing = emptyMissingRequired(spec, args);
 				if (missing) {
+					// The rejection answers the call even after its step delivered, so the model
+					// learns the real defect instead of a lateness it cannot act on.
 					const rejectId = namedId ?? randomUUID();
-					rejectedIds.add(rejectId);
-					void traceCursorTurn("execute", { name: spec.name, late: false, rejected: true });
+					const answeredBefore = namedId ? answeredIds.has(namedId) : false;
+					if (!answeredBefore) {
+						if (namedId) answeredIds.add(namedId);
+						rejectedIds.add(rejectId);
+					}
+					void traceCursorTurn("execute", { name: spec.name, late: !sink || sink.closed, rejected: true });
 					void logCursorToolArgs({ toolCallId: rejectId, name: spec.name, raw: args, translated: {}, rejected: true });
 					resolveResult({
 						content: [{
@@ -370,11 +373,20 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 					scheduleFlush();
 					return promise;
 				}
+				if (!sink || sink.closed) {
+					void traceCursorTurn("execute", { name: spec.name, late: true });
+					resolveResult({
+						content: [{ type: "text", text: "Cursor tool call arrived after its step was delivered." }],
+						isError: true,
+					});
+					return promise;
+				}
 				void traceCursorTurn("execute", { name: spec.name, late: false });
 				const id = namedId ?? randomUUID();
 				// A call parking under an id cancels that id's rejection credit, so one
 				// physical call counts once whether it parked or was rejected.
 				rejectedIds.delete(id);
+				if (namedId) answeredIds.delete(namedId);
 				const park: Park = {
 					id,
 					name: spec.name,
@@ -709,8 +721,9 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 	// A full announced set still has to be delivered after the step opens.
 	// Clearing its timer here and not arming it again leaves the turn on Working.
 	if (update.type === "step-started") {
+		// A repeated start inside one open step keeps this step's rejection credits.
+		if (!stepOpen) rejectedIds.clear();
 		stepOpen = true;
-		rejectedIds.clear();
 		scheduleFlush();
 		return;
 	}
@@ -855,6 +868,7 @@ async function dispose(): Promise<void> {
 	clearFlushTimer();
 	expectedToolCount = undefined;
 	rejectedIds.clear();
+	answeredIds.clear();
 	stepOpen = false;
 	splitEdits.clear();
 	const current = live;

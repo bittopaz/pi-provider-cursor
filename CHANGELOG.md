@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Fixed an empty tool call landing in the transcript when the model nests a tool's parameters outside the arguments object and Cursor delivers no arguments. The call is answered directly with an error naming the required fields, so the model can correct the call in the same run, and a rejected call counts toward the step's announced count, so a sibling call that parked still delivers on the quiet gap rather than the 8-second stall.
+- Fixed an empty tool call landing in the transcript when the model nests a tool's parameters outside the arguments object and Cursor delivers no arguments. The call is answered directly with an error naming the required fields, so the model can correct the call in the same run, and a rejected call counts toward the step's announced count, so a sibling call that parked still delivers on the quiet gap rather than the 8-second stall. A rejected call id stays answered for the life of the agent and a delivery with arguments under a rejected id parks and cancels its credit, so a redelivery after its step ended cannot cut a later step's set and a corrected retry reusing the id succeeds. A delivery with no tool call id counts once per delivery, and a delivery that is not an object, such as null, counts as empty. An empty call is answered with its rejection error even after its step delivered. A repeated start inside one open step keeps a rejected call's credit, so a parked sibling still delivers on the quiet gap rather than the 8-second stall.
 - Fixed a new question being ignored when a fresh agent replays a transcript longer than the context window. The replay drops the oldest turns until the latest user text fits, because a head cut was leaving the model on an older task.
 
 ## [0.0.7] - 2026-12-03
