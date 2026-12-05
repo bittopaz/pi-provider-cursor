@@ -372,6 +372,9 @@ function customTools(specs: readonly CursorToolSpec[], signal: AbortSignal | und
 				}
 				void traceCursorTurn("execute", { name: spec.name, late: false });
 				const id = namedId ?? randomUUID();
+				// A call parking under an id cancels that id's rejection credit, so one
+				// physical call counts once whether it parked or was rejected.
+				rejectedIds.delete(id);
 				const park: Park = {
 					id,
 					name: spec.name,

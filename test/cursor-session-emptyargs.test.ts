@@ -280,4 +280,27 @@ describe("empty-args rejection and the announced tool count", () => {
 		expect(ids).toEqual(["call-a", "call-b"]);
 	});
 
+	it("counts a rejected id once when the same id later parks with arguments", async () => {
+		useGrep();
+		let late: unknown;
+		const send = vi.fn(async (_text: string, options: Options) => {
+			const execute = grepExecute(options);
+			options.onDelta?.({ update: { type: "step-started" } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 3 } });
+			execute({}, { toolCallId: "call-bad" });
+			execute({ pattern: "a" }, { toolCallId: "call-a" });
+			execute({ pattern: "fixed" }, { toolCallId: "call-bad" });
+			setTimeout(() => {
+				void execute({ pattern: "c" }, { toolCallId: "call-c" }).then((result) => { late = result; });
+			}, 300);
+			return NEVER;
+		});
+		mockAgent(send);
+
+		const message = await turn();
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		const ids = (message.content as { id?: string }[]).map((block) => block.id).filter(Boolean);
+		expect(ids).toEqual(["call-a", "call-bad", "call-c"]);
+		expect(late).toBeUndefined();
+	});
 });
