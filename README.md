@@ -53,21 +53,6 @@ If the catalog lists `reasoning`, `reasoning_effort`, `effort`, or `thinking`, t
 
 When the catalog lists `fast` as `false`, every request sends `fast=false`, at every thinking level.
 
-## Side requests
-
-An extension can run one completion outside the chat.
-
-```ts
-import { completeCursorSideRequest } from "pi-provider-cursor/side-request";
-
-const result = await completeCursorSideRequest({
-	model: { id: "grok-4.6" },
-	prompt: "Name this session in five words.",
-});
-```
-
-You get `{ text, stopReason }`. A failure returns `{ stopReason: "error", errorMessage }` and does not throw, including a missing API key. `systemPrompt` works only on accounts with that entitlement.
-
 ## Develop
 
 On Node 24, use 24.22.3 or newer. Node 26 and later need 26.13.1 or newer. Node 25 is outside the supported range. With [mise](https://mise.jdx.dev), `mise install` installs the pinned Node.

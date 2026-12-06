@@ -9,6 +9,7 @@
 ### Removed
 
 - Removed the unused `zod` direct dependency. The SDK brings its own copy, so installs are one package smaller.
+- Removed the `./side-request` export and `completeCursorSideRequest`. An extension that needs a one-off Cursor completion calls `ctx.modelRegistry.complete()` on the registered `cursor` provider instead, which resolves the API key and returns the usage on the final message.
 
 ## [0.0.8] - 2026-12-05
 

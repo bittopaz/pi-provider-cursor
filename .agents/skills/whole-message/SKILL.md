@@ -19,7 +19,7 @@ Run the check when a change edits any of these in `src/cursor-session.ts`:
 - the `text-delta` arm of `applyUpdate`
 - `held.text` in `openSink`
 
-Leave the check alone for argument translation, usage, thinking text, and the side request. A short set while the step is open is the same-step check. A turn that stays on Working is the turn-progress check.
+Leave the check alone for argument translation, usage, and thinking text. A short set while the step is open is the same-step check. A turn that stays on Working is the turn-progress check.
 
 ## Run
 

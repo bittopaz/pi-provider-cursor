@@ -78,12 +78,6 @@ A log stays off unless its env var is set. A trimmed lower-case value of empty, 
 
 `PI_CURSOR_TURN_TRACE` appends JSON lines to `PI_CURSOR_TURN_TRACE_FILE`. The default path is `/tmp/pi-cursor-turn-trace.jsonl`. On Windows the file is that name under the temp directory. Each line has `elapsedMs` from the stream open and `sinceMs` from the previous line. Text and thinking deltas collapse while the same delta type continues inside 1000ms. The delta text stays out of the log. An end line carries the count and the span once the burst lasts. Appends to that file run one at a time.
 
-## Side requests
-
-`completeCursorSideRequest` returns `{ text, stopReason }`. On failure it returns `{ stopReason: "error", errorMessage }` and does not throw. A missing API key is that error result. An aborted signal returns `{ stopReason: "aborted" }`.
-
-The call uses `tools: []`, `emptyFs()`, and `settingSources: []`. It stores the agent in a temporary directory and deletes that directory when the call settles. Scrub the API key from an error message. Pass `systemPrompt` only when the trimmed prompt is non-empty.
-
 ## Errors and output
 
 Scrub the API key and a `Bearer` token out of errors. Replace the key with `[redacted]`. Replace a Bearer token with `Bearer [redacted]`.
@@ -104,6 +98,6 @@ An agent session inside a Rex terminal (`$REX_BLOCK` set) reproduces a bug in th
 
 Run `npm test`, `npm run typecheck`, and `npm run build`. The GitHub workflows run those commands.
 
-The verify skill in `.agents/skills/verify/` drives this contract against real Cursor calls. It covers tool forwarding, the model table, thinking, fast, agent reuse, the in-place rejection of a call whose delivered arguments miss required fields, multi-call usage totals, and a side request. Run `verify.sh prepare` and `verify.sh doctor`, then the drive for the behavior you changed.
+The verify skill in `.agents/skills/verify/` drives this contract against real Cursor calls. It covers tool forwarding, the model table, thinking, fast, agent reuse, the in-place rejection of a call whose delivered arguments miss required fields, multi-call usage totals. Run `verify.sh prepare` and `verify.sh doctor`, then the drive for the behavior you changed.
 
 A behavior change that the types do not settle needs one real Cursor call. Keep that call under $5. Use a short prompt. Read `usage.cost.total` when the SDK reports it. Do not send a second prompt if the first call already reached the cap.
