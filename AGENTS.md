@@ -100,7 +100,7 @@ Under each version heading, include only the sections that have entries, in this
 
 ## Live proof
 
-An agent session inside a Rex terminal (`$REX_BLOCK` set) reproduces a bug in this package live in panes the user can watch. `rex-live.sh before` opens a tab for the issue whose `[Before]` pane runs the repro; after the fix, `rex-live.sh after` splits an `[After]` pane into that tab and reruns the same command. Outside Rex, a plain `pi -p` run does the repro and verify. `.agents/skills/rex-live/SKILL.md` states the workflow.
+When the user reports abnormal behavior and asks why, whether it is a bug, or to fix it, follow `.agents/skills/reproduce-and-fix/SKILL.md`. That skill answers first, shows the bug in a normal Pi session in a new Rex tab before any edit, fixes it in a worktree, and verifies with the same prompts in the right pane. `.agents/skills/rex-live/SKILL.md` is how those panes run. Outside Rex, the skill uses `pi -p` for the repro and the same prompts again for the verify.
 
 ## Checks
 

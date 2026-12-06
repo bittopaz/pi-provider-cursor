@@ -1,32 +1,35 @@
 ---
 name: rex-live
-description: "Show live proof in Rex panes the user can watch: a [Before] pane reproduces the bug, and after the fix an [After] pane in the same tab reruns the same command. Trigger only inside a Rex terminal ($REX_BLOCK set): use by default for every live repro or live verify in this repo, and whenever the user asks to see it in Rex."
+description: "Show a bug live in Rex, then verify the fix in the same tab. Inside a Rex terminal ($REX_BLOCK set), use this for every bug fix in this repo and whenever the user asks to see it in Rex."
 ---
 
 # Rex live proof
 
-Repro and verify happen where the user can watch: Rex panes side by side in one tab. One pane shows the failure, the other shows the same command after the fix. That pair is the default; the user should not have to ask for it.
+Inside Rex, a bug fix uses one tab. The left pane reproduces the bug. After the fix, the right pane runs the same command and the same follow-up prompts. Do this without being asked. Outside Rex, use a plain `pi -p` run for both the repro and the verify.
 
-This skill applies only when the agent runs inside a Rex terminal (`$REX_BLOCK` set). Outside Rex there is nothing to watch: do the repro and verify with a plain `pi -p` run instead.
-
-## Run
+## Commands
 
 ```sh
-.agents/skills/rex-live/rex-live.sh before SLUG DESC [COMMAND]  # new tab SLUG, pane titled "[Before] DESC", runs COMMAND
-.agents/skills/rex-live/rex-live.sh after SLUG DESC [COMMAND]   # "[After] DESC" pane split right in that tab; reuses the before command when COMMAND is omitted
-.agents/skills/rex-live/rex-live.sh capture SLUG [LINES]        # recent output of every pane in the tab
-.agents/skills/rex-live/rex-live.sh close SLUG                   # close the tab
+.agents/skills/rex-live/rex-live.sh before SLUG DESC [COMMAND]
+.agents/skills/rex-live/rex-live.sh prompt SLUG [TEXT]
+.agents/skills/rex-live/rex-live.sh after SLUG DESC [COMMAND]
+.agents/skills/rex-live/rex-live.sh replay SLUG
+.agents/skills/rex-live/rex-live.sh capture SLUG [LINES]
+.agents/skills/rex-live/rex-live.sh close SLUG
 ```
 
-## Workflow
+`prompt` with no TEXT reads stdin. That is how a long prompt is recorded.
 
-1. **Before.** When a bug needs reproducing, open the tab (`before`) and run the repro live in the pane. The command is usually a `.agents/skills/verify/verify.sh` drive, a one-shot `pi -p '...'`, or `pi` started so you can send the prompt into it next. Tell the user which tab to watch.
-2. Fix the code.
-3. **After.** Run `after` with the command omitted: it replays the recorded before command, so both panes show the same run. For an interactive `pi` repro, pass the same COMMAND explicitly instead.
-4. `capture SLUG`, read both panes, and report what they show. The diff between the panes is the proof.
+## Steps
 
-## Notes
+1. Run `before`. Tell the user the tab name.
+2. Send every later prompt with `prompt`. A raw `rex send` is not replayed.
+3. Fix the code.
+4. Run `after`. It splits the right pane, starts the recorded command, and sends the recorded prompts after each turn settles.
+5. Run `capture`. Report what the two panes show.
 
-- Panes run `bash` in the repo root. Keep driving either pane with `rex send -b <block> 'TEXT' && rex send-key -b <block> enter`, using the block id the script prints.
-- The `[Before]` pane takes focus; `[After]` opens beside it in the same tab.
-- Outside Rex (`$REX_BLOCK` unset) the script exits with that reason. Say the live view is unavailable and fall back to a plain `pi -p` run.
+`replay` sends the recorded prompts again if `after` stopped early. Record every prompt before `after`. A prompt recorded later is sent to the left pane.
+
+The left pane takes focus. The right pane opens beside it. `after` waits for each turn, so give that command several minutes when prompts were recorded.
+
+After a change to `rex-live.sh`, run `.agents/skills/rex-live/rex-live.test.sh`.
