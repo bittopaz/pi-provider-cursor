@@ -2,7 +2,7 @@ import type { SDKJsonValue } from "@cursor/sdk";
 import { getAgentDir, type ExtensionAPI, type ToolInfo } from "@earendil-works/pi-coding-agent";
 import { normalizeCursorApiKey } from "./cursor-api-key.js";
 import { fallbackCursorModel, loadCursorModels, rememberedCursorModels } from "./cursor-models.js";
-import { resetCursorSession, setCursorToolSource, streamCursor } from "./cursor-provider.js";
+import { resetCursorSession, setCursorSessionId, setCursorToolSource, streamCursor } from "./cursor-provider.js";
 import type { CursorToolSpec } from "./cursor-session.js";
 
 function plainSchema(parameters: unknown): Record<string, SDKJsonValue> | undefined {
@@ -97,6 +97,9 @@ export function cursorToolSpecs(tools: readonly ToolSpecInput[], activeNames: re
 
 export default function (pi: ExtensionAPI) {
 	setCursorToolSource(() => cursorToolSpecs(pi.getAllTools(), pi.getActiveTools()));
+	pi.on("session_start", (_event, ctx) => {
+		setCursorSessionId(ctx.sessionManager.getSessionId());
+	});
 	pi.on("session_shutdown", () => {
 		void resetCursorSession();
 	});

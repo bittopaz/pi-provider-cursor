@@ -42,6 +42,14 @@ Dispose the agent on shutdown, abort, or a failed run.
 
 A `thinking-completed` update ends the open thinking block. The next `thinking-delta` starts a new block.
 
+## One-off streams
+
+The extension learns its session id at `session_start`. Pi's agent loop names the session on every session turn. A stream that names a different session, or none at all once the id is known, runs outside the session.
+
+A one-off stream runs on its own throwaway SDK agent with `tools: []`, `emptyFs()`, and `settingSources: []`, and stores in a temporary directory deleted when the call settles. It sends no tools, so a one-off caller can never park a tool call. It never resolves or rejects the session's parked calls and never touches the session's agent, model-call accumulation, or the footer's cost state. Its usage is catalog-priced onto its own result message.
+
+An aborted signal settles a one-off stream with `stopReason: "aborted"` and the aborted message. A failure settles with `stopReason: "error"` and the scrubbed error.
+
 ## Tools
 
 When Pi has any active tool, `tools` is `["mcp"]` and that send passes every active Pi tool as `local.customTools`. Extension tools such as `agent` are included. When Pi has no active tool, `tools` is `[]`.

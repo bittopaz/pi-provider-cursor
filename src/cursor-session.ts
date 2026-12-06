@@ -37,7 +37,7 @@ import { cursorToolResultText } from "./cursor-tool-result.js";
 import { withMutedSdkOutput } from "./cursor-output.js";
 import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorPromptImages, cursorReplayBudgetChars } from "./cursor-prompt.js";
 
-const ABORTED = "Cursor request was aborted.";
+export const ABORTED = "Cursor request was aborted.";
 
 export type CursorToolSpec = {
 	name: string;
@@ -107,7 +107,7 @@ let usageModel: Model<Api> | undefined;
 let catalogDollarsEmitted = 0;
 let chargedCentsApplied = 0;
 
-type ModelCallTokens = {
+export type ModelCallTokens = {
 	inputTokens: number;
 	outputTokens: number;
 	cacheReadTokens: number;
@@ -160,9 +160,23 @@ export function setCursorToolSource(source: () => CursorToolSpec[]): void {
 	toolSource = source;
 }
 
+// The extension's session id, learned at session_start. Pi's agent loop names the
+// session on every session turn. A stream that names a different id, or none at
+// all once the id is known, runs outside the session.
+let cursorSessionId: string | undefined;
+
+export function setCursorSessionId(id: string | undefined): void {
+	cursorSessionId = id !== undefined && id.trim().length > 0 ? id : undefined;
+}
+
+export function cursorStreamIsSide(options: SimpleStreamOptions | undefined): boolean {
+	return cursorSessionId !== undefined && options?.sessionId !== cursorSessionId;
+}
+
 export async function resetCursorSession(): Promise<void> {
 	rejectParks("Cursor agent was replaced.");
 	catalogDollarsEmitted = 0;
+	cursorSessionId = undefined;
 	await dispose();
 }
 
@@ -972,7 +986,7 @@ function errorText(error: unknown, scrub: (text: string) => string): string {
 	return scrub(message);
 }
 
-function promptText(payload: unknown, fallback: string): string {
+export function promptText(payload: unknown, fallback: string): string {
 	if (payload === undefined) return fallback;
 	if (typeof payload === "string") return payload;
 	if (typeof payload === "object" && payload !== null && "text" in payload && typeof payload.text === "string") {
@@ -981,7 +995,7 @@ function promptText(payload: unknown, fallback: string): string {
 	return fallback;
 }
 
-function applyCatalogCost(usage: Usage, model: Model<Api>): void {
+export function applyCatalogCost(usage: Usage, model: Model<Api>): void {
 	const rates = model.cost;
 	usage.cost.input = (rates.input / 1_000_000) * usage.input;
 	usage.cost.output = (rates.output / 1_000_000) * usage.output;
@@ -991,7 +1005,7 @@ function applyCatalogCost(usage: Usage, model: Model<Api>): void {
 	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
 
-function applyModelCalls(usage: Usage, calls: readonly ModelCallTokens[]): void {
+export function applyModelCalls(usage: Usage, calls: readonly ModelCallTokens[]): void {
 	const last = calls.at(-1);
 	if (!last) return;
 	let input = 0;
@@ -1050,7 +1064,7 @@ function settleCalls(usage: Usage, model: Model<Api> | undefined): number {
 	return usage.cost.total;
 }
 
-class OpenBlocks {
+export class OpenBlocks {
 	private textOpen = false;
 	private thinkingOpen = false;
 

@@ -9,11 +9,12 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import { resolveCursorApiKey } from "./cursor-api-key.js";
-import { resetCursorSession, runCursorTurn, setCursorToolSource } from "./cursor-session.js";
+import { runCursorSideStream } from "./cursor-side-stream.js";
+import { cursorStreamIsSide, resetCursorSession, runCursorTurn, setCursorSessionId, setCursorToolSource } from "./cursor-session.js";
 
 const MISSING_KEY = "Cursor needs an API key from CURSOR_API_KEY or /login.";
 
-export { resetCursorSession, setCursorToolSource };
+export { resetCursorSession, setCursorSessionId, setCursorToolSource };
 
 function emptyUsage(): Usage {
 	return {
@@ -59,15 +60,25 @@ export function streamCursor(
 		stream.push({ type: "error", reason: "error", error: partial });
 		return stream;
 	}
-	void runCursorTurn({
+	const turn = {
 		stream,
 		partial,
 		model,
 		messages: context.messages,
 		options,
 		apiKey,
-		scrub: (text) => scrubCursorText(text, apiKey),
-	}).catch((error) => {
+		scrub: (text: string) => scrubCursorText(text, apiKey),
+	};
+	if (cursorStreamIsSide(options)) {
+		void runCursorSideStream(turn).catch((error) => {
+			if (partial.stopReason !== "stop" && partial.stopReason !== "pending") return;
+			partial.stopReason = "error";
+			partial.errorMessage = scrubCursorText(error instanceof Error ? error.message : String(error), apiKey);
+			stream.push({ type: "error", reason: "error", error: partial });
+		});
+		return stream;
+	}
+	void runCursorTurn(turn).catch((error) => {
 		if (partial.stopReason !== "stop" && partial.stopReason !== "pending") return;
 		partial.stopReason = "error";
 		partial.errorMessage = scrubCursorText(error instanceof Error ? error.message : String(error), apiKey);

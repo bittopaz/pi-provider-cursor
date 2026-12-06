@@ -6,6 +6,10 @@
 
 - Changed the Pi floor to 1.8.0: the peer dependencies now require `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` 1.8.0 or newer, because the package is developed and tested against that release.
 
+### Fixed
+
+- Fixed a one-off completion (`ctx.modelRegistry.streamSimple` or `complete` on the registered provider) taking over the session's Cursor agent: it disposed the warm agent so the next turn replayed and re-billed the whole transcript, advertised the session's tools to a caller that cannot run them, and a user turn arriving during the call left it stranded forever. A one-off call now runs on its own throwaway agent with no tools and cannot touch session state.
+
 ### Removed
 
 - Removed the unused `zod` direct dependency. The SDK brings its own copy, so installs are one package smaller.
