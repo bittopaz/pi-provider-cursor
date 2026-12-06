@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the Pi floor to 1.8.0: the peer dependencies now require `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` 1.8.0 or newer, because the package is developed and tested against that release.
+
+### Removed
+
+- Removed the unused `zod` direct dependency. The SDK brings its own copy, so installs are one package smaller.
+
 ## [0.0.8] - 2026-12-05
 
 ### Fixed
