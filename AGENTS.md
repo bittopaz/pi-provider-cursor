@@ -96,6 +96,10 @@ Record a feature, a behavior change, or a fix in `CHANGELOG.md` only when a pers
 
 Under each version heading, include only the sections that have entries, in this order: `New Features`, `Breaking Changes`, `Added`, `Changed`, `Fixed`, `Removed`. A New Features bullet starts with a bold title, states the user-visible outcome, and links to the doc when one exists. Every other bullet is one change. State the behavior first and the reason second. A Fixed bullet starts with `Fixed`.
 
+## Live proof
+
+An agent session inside a Rex terminal (`$REX_BLOCK` set) reproduces a bug in this package live in panes the user can watch. `rex-live.sh before` opens a tab for the issue whose `[Before]` pane runs the repro; after the fix, `rex-live.sh after` splits an `[After]` pane into that tab and reruns the same command. Outside Rex, a plain `pi -p` run does the repro and verify. `.agents/skills/rex-live/SKILL.md` states the workflow.
+
 ## Checks
 
 Run `npm test`, `npm run typecheck`, and `npm run build`. The GitHub workflows run those commands.
