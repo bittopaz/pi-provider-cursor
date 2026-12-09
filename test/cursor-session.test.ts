@@ -1610,6 +1610,162 @@ describe("streamCursor", () => {
 		]);
 	});
 
+	it("keeps one answer when Cursor regenerates it after the text streamed", async () => {
+		const cancel = vi.fn(async () => undefined);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "thinking-delta", text: "first thinking" } });
+			options.onDelta?.({ update: { type: "text-delta", text: "draft one" } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "second thinking" } });
+			options.onDelta?.({ update: { type: "text-delta", text: "draft two" } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "answer once", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([
+			{ type: "thinking", thinking: "first thinking" },
+			{ type: "text", text: "draft one" },
+		]);
+		expect(cancel).toHaveBeenCalledTimes(0);
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+	});
+
+	it("drops the rewrite instead of carrying it into the next message", async () => {
+		const cancel = vi.fn(async () => undefined);
+		let sendCount = 0;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+		}) => {
+			sendCount += 1;
+			if (sendCount === 1) {
+				options.onDelta?.({ update: { type: "text-delta", text: "draft one" } });
+				options.onDelta?.({ update: { type: "thinking-delta", text: "rewrite" } });
+				options.onDelta?.({ update: { type: "text-delta", text: "draft two" } });
+			} else {
+				options.onDelta?.({ update: { type: "text-delta", text: "clean answer" } });
+			}
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel,
+			};
+		});
+		finishedAgent(send);
+
+		const first = await streamCursor(model, transcript([
+			{ role: "user", content: "answer once", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(first.stopReason).toBe("stop");
+		expect(first.content).toEqual([{ type: "text", text: "draft one" }]);
+
+		const second = await streamCursor(model, transcript([
+			{ role: "user", content: "answer once", timestamp: 1 },
+			assistant("draft one"),
+			{ role: "user", content: "next turn", timestamp: 2 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(second.stopReason).toBe("stop");
+		expect(second.content).toEqual([{ type: "text", text: "clean answer" }]);
+	});
+
+	it("keeps thinking after text while a tool set is still announced", async () => {
+		setCursorToolSource(() => [{ name: "echo", description: "Echo a label" }]);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; callCount?: number } }) => void;
+			local?: { customTools?: { echo?: { execute: (args: { label: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.echo?.execute;
+			if (!execute) throw new Error("expected an echo custom tool");
+			options.onDelta?.({ update: { type: "text-delta", text: "Checking." } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "mid thinking" } });
+			const pending = execute({ label: "run" }, { toolCallId: "call-1" });
+			return {
+				wait: () => pending.then(
+					() => ({ status: "finished" as const, result: "done" }),
+					() => ({ status: "cancelled" as const }),
+				),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "check it", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("toolUse");
+		expect(message.content).toEqual([
+			{ type: "text", text: "Checking." },
+			{ type: "thinking", thinking: "mid thinking" },
+			{ type: "toolCall", id: "call-1", name: "echo", arguments: { label: "run" } },
+		]);
+	});
+
+	it("keeps one answer when Cursor continues the run after the turn ended", async () => {
+		const cancel = vi.fn(async () => undefined);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "text-delta", text: "draft one" } });
+			options.onDelta?.({ update: { type: "turn-ended" } });
+			options.onDelta?.({ update: { type: "step-started" } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "rewrite" } });
+			options.onDelta?.({ update: { type: "text-delta", text: "draft two" } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "answer once", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "draft one" }]);
+		expect(cancel).toHaveBeenCalledTimes(0);
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+	});
+
+	it("keeps a preamble and its continuation when the step never ended the turn", async () => {
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; callCount?: number } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "text-delta", text: "I will read the files first." } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			options.onDelta?.({ update: { type: "step-completed" } });
+			options.onDelta?.({ update: { type: "step-started" } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "now the answer" } });
+			options.onDelta?.({ update: { type: "text-delta", text: "The real answer." } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel: async () => undefined,
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "explain it", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([
+			{ type: "text", text: "I will read the files first." },
+			{ type: "thinking", thinking: "now the answer" },
+			{ type: "text", text: "The real answer." },
+		]);
+	});
+
 	it("writes a turn trace while PI_CURSOR_TURN_TRACE is set", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "cursor-turn-trace-live-"));
 		const file = join(dir, "trace.jsonl");

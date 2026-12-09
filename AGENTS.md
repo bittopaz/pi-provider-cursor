@@ -42,6 +42,8 @@ Dispose the agent on shutdown, abort, or a failed run.
 
 A `thinking-completed` update ends the open thinking block. The next `thinking-delta` starts a new block.
 
+A `thinking-delta` that starts after this stream already streamed text is Cursor regenerating the same answer, when either Cursor ended the turn after that text and then continued the run on its own, or the rewrite arrives inside the same model step as the answer. Close the message with the streamed answer as `stop` and cancel the run, because one provider call is one Pi message and two drafts on it read as a duplicated reply. The cut does not fire while a tool set is announced or a call is parked, and not on the thinking of a later step while the turn never ended: a step that streamed a preamble and then tools is a continuation. Text the sink flushed from held at open never answers the cut; only text this sink streamed live does. Deltas after the cut are dropped, not held. The regenerating call never completes, so its usage stays off the message and the message keeps the catalog cost of the calls that completed.
+
 ## One-off streams
 
 The extension learns its session id at `session_start`. Pi's agent loop names the session on every session turn. A stream that names a different session, or none at all once the id is known, runs outside the session.

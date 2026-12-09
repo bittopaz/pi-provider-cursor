@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed an agent reply appearing twice when Cursor regenerates its answer. A rewrite can arrive inside the same model call or in a turn Cursor continues on its own, and both drafts landed on one Pi message. The reply now keeps the streamed answer, the rewrite is cancelled, and a tool step that is still announced is not mistaken for a rewrite.
+
 ## [0.0.9] - 2026-12-07
 
 ### Changed

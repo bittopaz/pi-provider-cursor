@@ -51,6 +51,13 @@ type Sink = {
 	blocks: OpenBlocks;
 	closed: boolean;
 	sawText: boolean;
+	// Live text this sink streamed. Text flushed from held at open does not
+	// count, because the thinking of a next step must not read as a rewrite.
+	answerStreamed: boolean;
+	// Live text streamed inside the current step. A step-started clears it.
+	stepHasAnswer: boolean;
+	// Cursor declared the turn over after this sink streamed its answer.
+	turnEnded: boolean;
 };
 
 type Park = {
@@ -315,6 +322,13 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 			await sent.cancel().catch(() => undefined);
 			finishAborted(current);
 			await dispose();
+			return;
+		}
+		// A regenerated answer cut the run while this send resolved. The
+		// message is closed and the agent is gone, so stop the orphan run and
+		// drive nothing.
+		if (live !== agent) {
+			await sent.cancel().catch(() => undefined);
 			return;
 		}
 		await turn.options?.onResponse?.({ status: 200, headers: {} }, turn.model);
@@ -707,6 +721,9 @@ function openSink(turn: CursorTurn): Sink {
 		blocks: new OpenBlocks(turn.stream, turn.partial),
 		closed: false,
 		sawText: false,
+		answerStreamed: false,
+		stepHasAnswer: false,
+		turnEnded: false,
 	};
 	sink = current;
 	flushHeldThinking(current.blocks);
@@ -751,6 +768,8 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		// A repeated start inside one open step keeps this step's rejection credits.
 		if (!stepOpen) rejectedIds.clear();
 		stepOpen = true;
+		const current = sink;
+		if (current && !current.closed) current.stepHasAnswer = false;
 		scheduleFlush();
 		return;
 	}
@@ -764,7 +783,9 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		return;
 	}
 	if (update.type === "model-call-completed") {
-		modelCalls.push(update.usage);
+		// A disposed session cannot price a call; a cancelled run's late usage
+		// would land on the next message's footer.
+		if (live !== undefined) modelCalls.push(update.usage);
 		return;
 	}
 	if (update.type === "tool-requests-listed") {
@@ -777,11 +798,15 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		if (!update.text) return;
 		const current = sink;
 		if (!current || current.closed) {
-			held.text += update.text;
+			// After a dispose no sink ever opens again for these deltas, so
+			// holding them would spill a cancelled run into the next message.
+			if (live !== undefined) held.text += update.text;
 			return;
 		}
 		current.blocks.appendText(update.text);
 		current.sawText = true;
+		current.answerStreamed = true;
+		current.stepHasAnswer = true;
 		scheduleFlush();
 		return;
 	}
@@ -789,7 +814,25 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		if (!update.text) return;
 		const current = sink;
 		if (!current || current.closed) {
-			holdThinking(update.text);
+			if (live !== undefined) holdThinking(update.text);
+			return;
+		}
+		// Thinking that starts after this sink streamed an answer is Cursor
+		// regenerating it: either Cursor ended the turn and then continued the
+		// run on its own, or the rewrite arrives inside the same model step as
+		// the answer. One provider call is one Pi message, so a second draft
+		// beside the first reads as a duplicated reply. The rewrite is not a
+		// new step of a live turn: a step that streamed a preamble and then
+		// tools is a continuation, not a rewrite, and so is the thinking of a
+		// next step while the turn never ended. An announced tool set or a
+		// parked call is never a rewrite; the flush machinery owns that step.
+		if (
+			current.answerStreamed
+			&& (current.turnEnded || current.stepHasAnswer)
+			&& expectedToolCount === undefined
+			&& freshParks().length === 0
+		) {
+			cutRegeneratedAnswer(current);
 			return;
 		}
 		current.blocks.appendThinking(update.text);
@@ -798,10 +841,15 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 	if (update.type === "thinking-completed") {
 		const current = sink;
 		if (!current || current.closed) {
-			finishHeldThinking();
+			if (live !== undefined) finishHeldThinking();
 			return;
 		}
 		current.blocks.endThinking();
+		return;
+	}
+	if (update.type === "turn-ended") {
+		const current = sink;
+		if (current && !current.closed && current.answerStreamed) current.turnEnded = true;
 	}
 }
 
@@ -966,6 +1014,25 @@ function finishError(current: Sink, message: string): void {
 	closeSink(current);
 	void traceCursorTurn("close", { reason: "error" });
 	current.stream.push({ type: "error", reason: "error", error: current.partial });
+}
+
+// The streamed answer is final and Cursor started rewriting it. Close the
+// message with that answer and cancel the run, so the rewrite is neither
+// streamed nor billed. The regenerating call never completes, so its usage
+// stays off the message and the message keeps the catalog cost of the calls
+// that completed. Deltas after the cut are dropped, not held.
+function cutRegeneratedAnswer(current: Sink): void {
+	clearFlushTimer();
+	settleCalls(current.partial.usage, usageModel);
+	current.blocks.close();
+	current.partial.stopReason = "stop";
+	closeSink(current);
+	void traceCursorTurn("regen-cut");
+	void traceCursorTurn("close", { reason: "stop" });
+	current.stream.push({ type: "done", reason: "stop", message: current.partial });
+	unwatch?.();
+	unwatch = undefined;
+	void dispose();
 }
 
 function remember(messages: readonly Message[]): string[] {
