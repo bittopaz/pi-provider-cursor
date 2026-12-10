@@ -18,20 +18,23 @@ Start this step when they ask to fix it, including "if it is a bug, fix it". Do 
 Inside Rex (`$REX_BLOCK` set):
 
 1. Tell them the tab name.
-2. Run `.agents/skills/rex-live/rex-live.sh before SLUG DESC` with a normal interactive `pi`. Omit `--agent-dir`, so the pane loads the package in their usual settings.
-3. Send each prompt that produces the symptom with `rex-live.sh prompt SLUG`. A prompt with no text reads stdin. A raw `rex send` is not replayed.
+2. Run `.agents/skills/rex-live/rex-live.sh before SLUG DESC COMMAND`, where COMMAND starts a normal interactive `pi` at its prompt. The [Before] pane is a live model session, not a test runner, a script, or command output. Reproduced means the user-visible symptom appears in that session: the turn stays on Working, the duplicated reply lands, the footer shows the wrong number.
+3. Load the buggy build into that session. When the main checkout is unedited, omit `--agent-dir`, so the pane loads the package in their usual settings. When the main checkout already carries the fix, build the code at the buggy commit in a worktree, and start the pane's `pi` with an `--agent-dir` copy whose package entry for this repo points at that worktree.
+4. Send each prompt that produces the symptom with `rex-live.sh prompt SLUG`. Use the prompts from the real occurrence when they exist (their session transcript, the job log); otherwise write the shortest prompt that triggers it. A prompt with no text reads stdin. A raw `rex send` is not replayed.
 
 The left pane has to show the bug. Leave it up.
 
+A trigger that is model behavior can refuse to fire on demand. Replay the recorded prompts up to three times before giving up. When the symptom still does not appear, say live repro not forceable, then fall back to the deterministic proof: run the regression test against the buggy build in the [Before] pane and against the fixed build in the [After] pane, and label that in the report as the test fallback, never as a live repro. Going straight to the tests without driving a live session is not an option.
+
 ## Fix in a worktree
 
-Use a sibling git worktree. Leave the main checkout unchanged, because the left pane loaded it. Symlink `node_modules` from the main checkout when the worktree has none. Do not commit unless they ask.
+Use a sibling git worktree. Leave the main checkout unchanged, because the left pane loaded it. When the main checkout already carries the fix from an earlier session, keep the fix there and put the pre-fix build in the worktree instead, so the left pane loads the worktree. Symlink `node_modules` from the main checkout when the worktree has none. Do not commit unless they ask.
 
 ## Show the same prompts after the fix
 
 In that same tab, run `rex-live.sh after SLUG DESC COMMAND`.
 
-`COMMAND` starts a new `pi` with `--agent-dir` and a fresh `--session-dir`. In that agent dir, keep their other packages and point this repo's package entry at the worktree. `after` then sends the recorded prompts. Give it several minutes. Read both panes with `rex-live.sh capture SLUG`.
+`COMMAND` starts a new `pi` with `--agent-dir` and a fresh `--session-dir`. In that agent dir, keep their other packages and point this repo's package entry at whichever tree carries the fix: the worktree, or the main checkout when the fix sits there. `after` then sends the recorded prompts. Give it several minutes. Read both panes with `rex-live.sh capture SLUG`.
 
 The left pane still shows the bug. The right pane runs the same prompts without it.
 
