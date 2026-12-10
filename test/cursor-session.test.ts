@@ -24,6 +24,7 @@ vi.mock("@cursor/sdk", () => ({
 }));
 
 import { cursorReplayBudgetChars } from "../src/cursor-prompt.js";
+import { RUN_SILENCE_MS, setCursorRunSilenceMs } from "../src/cursor-session.js";
 import { resetCursorSession, setCursorToolSource, streamCursor } from "../src/cursor-provider.js";
 
 describe("streamCursor", () => {
@@ -362,6 +363,152 @@ describe("streamCursor", () => {
 		expect(sdk.create).toHaveBeenCalledTimes(1);
 		expect(send).toHaveBeenCalledTimes(1);
 		await expect(toolResult).resolves.toBe("notes body");
+	});
+
+	it("fails a turn whose run goes silent mid-reply", async () => {
+		setCursorRunSilenceMs(250);
+		try {
+			setCursorToolSource(() => [{
+				name: "read",
+				description: "Read file contents",
+				inputSchema: { type: "object", properties: { path: { type: "string" } } },
+			}]);
+			let parked: Promise<unknown> | undefined;
+			const send = vi.fn(async (_text: string, options: {
+				local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+			}) => {
+				const execute = options.local?.customTools?.read?.execute;
+				if (!execute) throw new Error("expected a read custom tool");
+				parked = execute({ path: "README.org" }, { toolCallId: "call-1" });
+				return {
+					// The run dies silently once the tool result resumes it: wait never
+					// settles and no update ever arrives.
+					wait: () => new Promise<never>(() => undefined),
+					cancel: async () => undefined,
+				};
+			});
+			finishedAgent(send);
+
+			const called = await streamCursor(model, transcript([
+				{ role: "user", content: "read the notes", timestamp: 1 },
+			]), { apiKey: "test-key" }).result();
+			expect(called.stopReason).toBe("toolUse");
+
+			const resumed = streamCursor(model, transcript([
+				{ role: "user", content: "read the notes", timestamp: 1 },
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.org" } }],
+					api: "cursor-sdk",
+					provider: "cursor",
+					model: model.id,
+					usage: called.usage,
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "read",
+					content: [{ type: "text", text: "notes body" }],
+					isError: false,
+					timestamp: 3,
+				},
+			]), { apiKey: "test-key" });
+			const settled = await Promise.race([
+				resumed.result().then(() => "settled"),
+				new Promise((resolve) => setTimeout(() => resolve("pending"), 1_000)),
+			]);
+			expect(settled).toBe("settled");
+			const answered = await resumed.result();
+			expect(answered.stopReason).toBe("error");
+			expect(answered.errorMessage).toContain("timed out");
+		} finally {
+			setCursorRunSilenceMs(RUN_SILENCE_MS);
+		}
+	});
+
+	it("replays on a fresh agent instead of resuming a disposed agent's parked call", async () => {
+		setCursorToolSource(() => [{
+			name: "read",
+			description: "Read file contents",
+			inputSchema: { type: "object", properties: { path: { type: "string" } } },
+		}]);
+		let parked: Promise<unknown> | undefined;
+		let failRun: ((error: Error) => void) | undefined;
+		const runFailed = new Promise<{ status: "error"; error: Error }>((resolve) => {
+			failRun = (error) => resolve({ status: "error", error });
+		});
+		const firstSend = vi.fn(async (_text: string, options: {
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			if (!execute) throw new Error("expected a read custom tool");
+			parked = execute({ path: "README.org" }, { toolCallId: "call-1" });
+			return {
+				wait: () => runFailed,
+				cancel: async () => undefined,
+			};
+		});
+		const secondSend = vi.fn(async (_text: string) => ({
+			wait: async () => ({ status: "finished" as const, result: "done" }),
+			cancel: async () => undefined,
+		}));
+		const noUsage = async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] });
+		const firstDispose = vi.fn(async () => undefined);
+		const secondDispose = vi.fn(async () => undefined);
+		sdk.create
+			.mockResolvedValueOnce({
+				send: firstSend,
+				getUsage: noUsage,
+				[Symbol.asyncDispose]: firstDispose,
+			})
+			.mockResolvedValueOnce({
+				send: secondSend,
+				getUsage: noUsage,
+				[Symbol.asyncDispose]: secondDispose,
+			});
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		// The run fails while Pi still holds the delivered tool call.
+		failRun?.(new Error("Cursor run failed."));
+		await vi.waitFor(() => expect(firstDispose).toHaveBeenCalled());
+
+		const answered = streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+					usage: called.usage,
+					stopReason: "toolUse",
+					timestamp: 2,
+			},
+				{
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "read",
+					content: [{ type: "text", text: "notes body" }],
+					isError: false,
+					timestamp: 3,
+				},
+			]), { apiKey: "test-key" });
+			const settled = await Promise.race([
+				answered.result().then(() => "settled"),
+				new Promise((resolve) => setTimeout(() => resolve("pending"), 1_000)),
+			]);
+			expect(settled).toBe("settled");
+		const replayed = await answered.result();
+			expect(replayed.stopReason).toBe("stop");
+			expect(sdk.create).toHaveBeenCalledTimes(2);
+			expect(String(secondSend.mock.calls[0]?.[0])).toContain("read the notes");
+			await expect(parked).rejects.toThrow("Cursor agent was disposed.");
 	});
 
 	it("answers an empty-argument call for a schema with required fields without delivering it", async () => {
@@ -1737,6 +1884,30 @@ describe("streamCursor", () => {
 		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
 	});
 
+	it("fails a turn that Cursor restarts after ending it without a reply", async () => {
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "thinking-delta", text: "first thinking" } });
+			options.onDelta?.({ update: { type: "thinking-completed" } });
+			options.onDelta?.({ update: { type: "turn-ended" } });
+			options.onDelta?.({ update: { type: "step-started" } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "rewrite" } });
+			return {
+				wait: async () => ({ status: "finished" as const, result: "done" }),
+				cancel: vi.fn(async () => undefined),
+			};
+		});
+		finishedAgent(send);
+
+		const message = await streamCursor(model, transcript([
+			{ role: "user", content: "answer once", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("ended its turn without a reply");
+	});
+
 	it("keeps a preamble and its continuation when the step never ended the turn", async () => {
 		const send = vi.fn(async (_text: string, options: {
 			onDelta?: (event: { update: { type: string; text?: string; callCount?: number } }) => void;
@@ -1764,6 +1935,109 @@ describe("streamCursor", () => {
 			{ type: "thinking", thinking: "now the answer" },
 			{ type: "text", text: "The real answer." },
 		]);
+	});
+
+	it("fails a resumed turn when Cursor rewrites without ever streaming a reply", async () => {
+		setCursorToolSource(() => [{ name: "read", description: "Read file contents" }]);
+		const cancel = vi.fn(async () => undefined);
+		let execute: ((args: { path: string }, context: { toolCallId: string }) => Promise<unknown>) | undefined;
+		let onDelta: ((event: { update: { type: string; text?: string } }) => void) | undefined;
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			execute = options.local?.customTools?.read?.execute;
+			onDelta = options.onDelta;
+			if (!execute) throw new Error("expected a read custom tool");
+			void execute({ path: "README.org" }, { toolCallId: "call-1" });
+			return {
+				wait: () => new Promise<never>(() => undefined),
+				cancel,
+			};
+		});
+		finishedAgent(send);
+
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+		expect(called.content.filter((block) => block.type === "toolCall")).toEqual([{
+			type: "toolCall",
+			id: "call-1",
+			name: "read",
+			arguments: { path: "README.org" },
+		}]);
+
+		const resumed = streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+		]), { apiKey: "test-key" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		if (!onDelta) throw new Error("expected delta delivery");
+		onDelta({ update: { type: "thinking-delta", text: "I malformed the call. Let me retry." } });
+		onDelta({ update: { type: "thinking-completed" } });
+		onDelta({ update: { type: "turn-ended" } });
+		onDelta({ update: { type: "step-started" } });
+		onDelta({ update: { type: "thinking-delta", text: "Now let me consolidate." } });
+
+		const settled = await Promise.race([
+			resumed.result().then(() => "settled", () => "settled"),
+			new Promise((resolve) => { setTimeout(() => resolve("pending"), 250); }),
+		]);
+		expect(settled).toBe("settled");
+		const message = await resumed.result();
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toBe("Cursor ended its turn without a reply and started rewriting it; the run was cancelled so the session can retry.");
+		expect(message.content).toEqual([{ type: "thinking", thinking: "I malformed the call. Let me retry." }]);
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+	});
+
+	it("keeps the streamed answer when the turn ends with an unfulfilled tool set", async () => {
+		const cancel = vi.fn(async () => undefined);
+		const send = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string; callCount?: number } }) => void;
+		}) => {
+			options.onDelta?.({ update: { type: "text-delta", text: "I will read the files first." } });
+			options.onDelta?.({ update: { type: "tool-requests-listed", callCount: 1 } });
+			options.onDelta?.({ update: { type: "turn-ended" } });
+			options.onDelta?.({ update: { type: "step-started" } });
+			options.onDelta?.({ update: { type: "thinking-delta", text: "rewrite" } });
+			return {
+				wait: () => new Promise<never>(() => undefined),
+				cancel,
+			};
+		});
+		finishedAgent(send);
+
+		const raced = streamCursor(model, transcript([
+			{ role: "user", content: "explain it", timestamp: 1 },
+		]), { apiKey: "test-key" });
+		const settled = await Promise.race([
+			raced.result().then(() => "settled", () => "settled"),
+			new Promise((resolve) => { setTimeout(() => resolve("pending"), 250); }),
+		]);
+		expect(settled).toBe("settled");
+		const message = await raced.result();
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "I will read the files first." }]);
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
 	});
 
 

@@ -39,6 +39,8 @@ import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorProm
 
 export const ABORTED = "Cursor request was aborted.";
 
+const NO_REPLY_REWRITE = "Cursor ended its turn without a reply and started rewriting it; the run was cancelled so the session can retry.";
+
 const TOOL_STORM_REWRITE = "Cursor ended its turn while a tool was running and started rewriting it; the run was cancelled so the session can retry.";
 
 export type CursorToolSpec = {
@@ -99,6 +101,7 @@ let sink: Sink | undefined;
 let driveToken = 0;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let stallTimer: ReturnType<typeof setTimeout> | undefined;
+let silenceTimer: ReturnType<typeof setTimeout> | undefined;
 let expectedToolCount: number | undefined;
 // Cursor ended its turn while a delivered tool was still running and
 // continued the run on its own. The restart streams its deltas beside the
@@ -321,7 +324,14 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		void traceCursorTurn("send-start");
 		const sent = await withMutedSdkOutput(() => agent.agent.send(message, {
 			model: selection,
-			onDelta: ({ update }) => applyUpdate(update, turn),
+			onDelta: ({ update }) => {
+				// Updates whose agent is no longer live come from a cancelled or
+				// replaced generation. The storm-replay path cancels the storming
+				// run before the next turn sends, and those late deltas must not
+				// stream into the fresh turn's sink.
+				if (live !== agent) return;
+				applyUpdate(update, turn);
+			},
 			...(specs.length > 0 ? { local: { customTools: customTools(specs, signal) } } : {}),
 		}));
 		void traceCursorTurn("send-end");
@@ -561,6 +571,33 @@ function settle(park: Park): boolean {
 const FLUSH_QUIET_MS = 100;
 const FLUSH_STALL_MS = 8_000;
 
+// A run can die without reporting a failure: the cursor-agent child exits or
+// its transport drops mid-stream, `wait()` never settles, and no further
+// updates arrive. The open sink then leaves the turn waiting forever, which
+// hung the daily digest for tens of minutes with no sockets and no child
+// process. Pi has no timeout of its own for a custom provider, so this clock
+// fails the turn instead; the wrapper retries it on a fresh run.
+export const RUN_SILENCE_MS = 120_000;
+let runSilenceMs = RUN_SILENCE_MS;
+
+export function setCursorRunSilenceMs(ms: number): void {
+	runSilenceMs = ms;
+}
+
+// Every update proves the run is alive and restarts the silence clock. The
+// timer only fires while a sink stays open, so a turn parked on its tools,
+// where the sink is closed, is never cut by it.
+function armSilence(): void {
+	if (silenceTimer !== undefined) clearTimeout(silenceTimer);
+	silenceTimer = setTimeout(() => {
+		silenceTimer = undefined;
+		const current = sink;
+		if (!current || current.closed) return;
+		finishError(current, `Cursor run timed out: no updates for ${Math.round(runSilenceMs / 1000)}s. The run was cancelled and the agent disposed.`);
+		void dispose();
+	}, runSilenceMs);
+}
+
 function freshParks(): Park[] {
 	return [...parks.values()].filter((park) => !park.emitted);
 }
@@ -742,10 +779,15 @@ function openSink(turn: CursorTurn): Sink {
 		held.text = "";
 	}
 	scheduleFlush();
+	armSilence();
 	return current;
 }
 
 function closeSink(current: Sink): void {
+	if (silenceTimer !== undefined) {
+		clearTimeout(silenceTimer);
+		silenceTimer = undefined;
+	}
 	current.closed = true;
 	if (sink === current) sink = undefined;
 }
@@ -766,6 +808,9 @@ function watch(signal: AbortSignal | undefined): void {
 }
 
 function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
+	// Any update proves the run is alive and restarts the silence clock.
+	const open = sink;
+	if (open && !open.closed) armSilence();
 	void traceCursorTurn(DELTA_TYPES.has(update.type) ? "delta" : "update", {
 		type: update.type,
 		...(update.type === "tool-requests-listed" ? { callCount: update.callCount } : {}),
@@ -835,13 +880,16 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 		// tools is a continuation, not a rewrite, and so is the thinking of a
 		// next step while the turn never ended. An announced tool set or a
 		// parked call is never a rewrite; the flush machinery owns that step.
+		// A turn that ended also counts when nothing streamed: Cursor
+		// restarting on its own with no reply to keep is a storm that never
+		// ends the run, so the message closes and the session can retry.
 		if (
-			current.answerStreamed
-			&& (current.turnEnded || current.stepHasAnswer)
+			(current.turnEnded || (current.answerStreamed && current.stepHasAnswer))
 			&& expectedToolCount === undefined
 			&& freshParks().length === 0
 		) {
-			cutRegeneratedAnswer(current);
+			if (current.sawText) cutRegeneratedAnswer(current);
+			else failRegeneratedWithoutReply(current);
 			return;
 		}
 		current.blocks.appendThinking(update.text);
@@ -866,7 +914,13 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 			if (parks.size > 0) stormedRun = true;
 			return;
 		}
-		if (current.answerStreamed) current.turnEnded = true;
+		// A pending call owns this step: the flush machinery delivers it and
+		// the turn continues from its result.
+		if (freshParks().length > 0) return;
+		// The turn ended, so an announced set that never parked is dead and
+		// must not hold back the cut on a later step.
+		expectedToolCount = undefined;
+		current.turnEnded = true;
 	}
 }
 
@@ -957,6 +1011,11 @@ async function createLive(
 
 async function dispose(): Promise<void> {
 	if (disposing) return disposing;
+	// A park left over from a run that died mid-turn outlives the agent. The
+	// next turn would resolve it and resume the disposed agent, whose run no
+	// longer exists, so nothing would ever close that turn's sink. Rejecting
+	// here makes the next turn replay on a fresh agent instead.
+	rejectParks("Cursor agent was disposed.");
 	clearFlushTimer();
 	expectedToolCount = undefined;
 	rejectedIds.clear();
@@ -1048,6 +1107,24 @@ function cutRegeneratedAnswer(current: Sink): void {
 	void traceCursorTurn("regen-cut");
 	void traceCursorTurn("close", { reason: "stop" });
 	current.stream.push({ type: "done", reason: "stop", message: current.partial });
+	unwatch?.();
+	unwatch = undefined;
+	void dispose();
+}
+
+// The turn ended with no text the session could read, and Cursor started
+// another step on its own. There is no reply to keep, so the message fails:
+// the session retries instead of waiting on a run that never ends.
+function failRegeneratedWithoutReply(current: Sink): void {
+	clearFlushTimer();
+	settleCalls(current.partial.usage, usageModel);
+	current.blocks.close();
+	current.partial.stopReason = "error";
+	current.partial.errorMessage = NO_REPLY_REWRITE;
+	closeSink(current);
+	void traceCursorTurn("regen-cut");
+	void traceCursorTurn("close", { reason: "error" });
+	current.stream.push({ type: "error", reason: "error", error: current.partial });
 	unwatch?.();
 	unwatch = undefined;
 	void dispose();
