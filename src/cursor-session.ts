@@ -39,6 +39,8 @@ import { buildCursorPrompt, cursorMessageMark, cursorPendingUserText, cursorProm
 
 export const ABORTED = "Cursor request was aborted.";
 
+const TOOL_STORM_REWRITE = "Cursor ended its turn while a tool was running and started rewriting it; the run was cancelled so the session can retry.";
+
 export type CursorToolSpec = {
 	name: string;
 	description: string;
@@ -98,6 +100,11 @@ let driveToken = 0;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let stallTimer: ReturnType<typeof setTimeout> | undefined;
 let expectedToolCount: number | undefined;
+// Cursor ended its turn while a delivered tool was still running and
+// continued the run on its own. The restart streams its deltas beside the
+// resumed call's, and no update names its generation, so the next turn must
+// not resume this run.
+let stormedRun = false;
 // Rejected calls that count toward the current step's announced set, keyed by call id so a
 // redelivery of a rejected id counts once. step-started clears it, so a rejection never
 // shortens a later step's set.
@@ -229,7 +236,9 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		const key = JSON.stringify({ selection, mcp: specs.length > 0, apiKey: turn.apiKey });
 		const matched = matchingResults(turn.messages);
 
-		if (parks.size > 0 && matched.length > 0 && !signal?.aborted) {
+		const storming = !signal?.aborted && parks.size > 0 && stormedRun;
+		if (storming) void traceCursorTurn("storm-replay");
+		if (parks.size > 0 && matched.length > 0 && !signal?.aborted && !storming) {
 			const lastResult = matched[matched.length - 1];
 			const cutoff = lastResult ? turn.messages.lastIndexOf(lastResult) : -1;
 			const after = cutoff >= 0 ? turn.messages.slice(cutoff + 1) : [];
@@ -270,7 +279,7 @@ export async function runCursorTurn(turn: CursorTurn): Promise<void> {
 		}
 
 		if (parks.size > 0) {
-			rejectParks(signal?.aborted ? ABORTED : "Cursor tool call was abandoned.");
+			rejectParks(signal?.aborted ? ABORTED : storming ? TOOL_STORM_REWRITE : "Cursor tool call was abandoned.");
 			await dispose();
 			if (signal?.aborted) {
 				await failAborted(turn);
@@ -849,7 +858,15 @@ function applyUpdate(update: InteractionUpdate, turn: CursorTurn): void {
 	}
 	if (update.type === "turn-ended") {
 		const current = sink;
-		if (current && !current.closed && current.answerStreamed) current.turnEnded = true;
+		if (!current || current.closed) {
+			// A delivered tool is still running when Cursor ends the turn and
+			// continues the run on its own. The restart interleaves its deltas
+			// with the resumed call's, and no update names its generation, so
+			// the next turn replays on a fresh run instead of resuming.
+			if (parks.size > 0) stormedRun = true;
+			return;
+		}
+		if (current.answerStreamed) current.turnEnded = true;
 	}
 }
 
@@ -945,6 +962,7 @@ async function dispose(): Promise<void> {
 	rejectedIds.clear();
 	answeredIds.clear();
 	stepOpen = false;
+	stormedRun = false;
 	splitEdits.clear();
 	const current = live;
 	live = undefined;

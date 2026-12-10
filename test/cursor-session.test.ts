@@ -1766,6 +1766,100 @@ describe("streamCursor", () => {
 		]);
 	});
 
+
+	it("replays on a fresh run instead of resuming one that ended its turn mid-tool", async () => {
+		setCursorToolSource(() => [{
+			name: "read",
+			description: "Read file contents",
+			inputSchema: { type: "object", properties: { path: { type: "string" } } },
+		}]);
+		let parked: Promise<unknown> | undefined;
+		let stormDelta: ((update: { type: string; text?: string }) => void) | undefined;
+		const stormCancel = vi.fn(async () => undefined);
+		const stormSend = vi.fn(async (_text: string, options: {
+			onDelta?: (event: { update: { type: string; text?: string } }) => void;
+			local?: { customTools?: { read?: { execute: (args: { path: string }, context: { toolCallId: string }) => Promise<unknown> } } };
+		}) => {
+			const execute = options.local?.customTools?.read?.execute;
+			stormDelta = (update) => options.onDelta?.({ update });
+			if (!execute) throw new Error("expected a read custom tool");
+			parked = execute({ path: "README.org" }, { toolCallId: "call-1" });
+			return {
+				wait: () => new Promise<never>(() => undefined),
+				cancel: stormCancel,
+			};
+		});
+		const freshSend = vi.fn(async (text: string) => ({
+			wait: async () => ({ status: "finished" as const, result: "clean reply" }),
+			cancel: async () => undefined,
+		}));
+		const noUsage = async () => ({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] });
+		sdk.create
+			.mockResolvedValueOnce({
+				send: stormSend,
+				getUsage: noUsage,
+				[Symbol.asyncDispose]: async () => undefined,
+			})
+			.mockResolvedValueOnce({
+				send: freshSend,
+				getUsage: noUsage,
+				[Symbol.asyncDispose]: async () => undefined,
+			});
+		const called = await streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+		]), { apiKey: "test-key" }).result();
+		expect(called.stopReason).toBe("toolUse");
+
+		// The sink is closed while the tool runs. Cursor ends the turn and
+		// restarts it on its own, so two generations now stream together.
+		stormDelta?.({ type: "turn-ended" });
+		stormDelta?.({ type: "step-started" });
+
+		const resumed = streamCursor(model, transcript([
+			{ role: "user", content: "read the notes", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.org" } }],
+				api: "cursor-sdk",
+				provider: "cursor",
+				model: model.id,
+				usage: called.usage,
+				stopReason: "toolUse",
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "read",
+				content: [{ type: "text", text: "notes body" }],
+				isError: false,
+				timestamp: 3,
+			},
+		]), { apiKey: "test-key" });
+		// Both generations of the restarted call stream through the same run.
+		stormDelta?.({ type: "thinking-delta", text: "The held buffers" });
+		stormDelta?.({ type: "thinking-delta", text: "atos frames need" });
+		stormDelta?.({ type: "thinking-delta", text: " hold the mid-flight thinking." });
+		stormDelta?.({ type: "thinking-delta", text: " the load address first." });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The storm restarts again, this time while the resumed sink is open.
+		stormDelta?.({ type: "turn-ended" });
+		stormDelta?.({ type: "thinking-delta", text: "rewrite" });
+
+		const settled = await Promise.race([
+			resumed.result().then(() => "settled"),
+			new Promise((resolve) => setTimeout(() => resolve("pending"), 250)),
+		]);
+		expect(settled).toBe("settled");
+		const message = await resumed.result();
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "clean reply" }]);
+		expect(sdk.create).toHaveBeenCalledTimes(2);
+		expect(String(freshSend.mock.calls[0]?.[0])).toContain("read the notes");
+		await vi.waitFor(() => expect(stormCancel).toHaveBeenCalledTimes(1));
+		await expect(parked).rejects.toThrow("Cursor ended its turn while a tool was running and started rewriting it; the run was cancelled so the session can retry.");
+	});
+
 	it("writes a turn trace while PI_CURSOR_TURN_TRACE is set", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "cursor-turn-trace-live-"));
 		const file = join(dir, "trace.jsonl");
