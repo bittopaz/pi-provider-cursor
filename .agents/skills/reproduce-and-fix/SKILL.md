@@ -20,7 +20,8 @@ Inside Rex (`$REX_BLOCK` set):
 1. Tell them the tab name.
 2. Run `.agents/skills/rex-live/rex-live.sh before SLUG DESC COMMAND`, where COMMAND starts a normal interactive `pi` at its prompt. The [Before] pane is a live model session, not a test runner, a script, or command output. Reproduced means the user-visible symptom appears in that session: the turn stays on Working, the duplicated reply lands, the footer shows the wrong number.
 3. Load the buggy build into that session. When the main checkout is unedited, omit `--agent-dir`, so the pane loads the package in their usual settings. When the main checkout already carries the fix, build the code at the buggy commit in a worktree, and start the pane's `pi` with an `--agent-dir` copy whose package entry for this repo points at that worktree.
-4. Send each prompt that produces the symptom with `rex-live.sh prompt SLUG`. Use the prompts from the real occurrence when they exist (their session transcript, the job log); otherwise write the shortest prompt that triggers it. A prompt with no text reads stdin. A raw `rex send` is not replayed.
+4. Run the pane on the cheapest model that can still produce the symptom, and use that same model in the [After] pane. A repro that needs only the buggy provider behavior does not need the reported premium model; name the model from the report only when the symptom is model behavior a cheaper model cannot produce.
+5. Send each prompt that produces the symptom with `rex-live.sh prompt SLUG`. Use the prompts from the real occurrence when they exist (their session transcript, the job log); otherwise write the shortest prompt that triggers it. A prompt with no text reads stdin. A raw `rex send` is not replayed.
 
 The left pane has to show the bug. Leave it up.
 
