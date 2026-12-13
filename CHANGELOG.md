@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the package's home to [pi-provider-grok-build](https://github.com/bittopaz/pi-provider-grok-build). Cursor is now Grok Build, so development continues there under the `grok-build` provider id. This is the final release of pi-provider-cursor.
+
 ### Fixed
 
 - Fixed a Cursor agent that stops answering freezing the whole session. The agent runs in its own process. If that process stops responding, it is killed and the turn fails so the session can retry on a fresh agent. A reply that stays open with no update for two minutes is killed the same way.
